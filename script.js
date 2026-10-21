@@ -1451,8 +1451,8 @@ function getAccounts() {
       // MODO ONLINE (futuro) — progressão de perfil real
       // ============================================================
       if (typeof isOnlineMode !== 'undefined' && isOnlineMode) {
-        var _souP1 = (currentUser === G.p1Name);
-        var _clicouEmMim = (playerIndex === 0 && _souP1) || (playerIndex === 1 && !_souP1);
+        var _souP1 = (G.meuIndice === 0);
+        var _clicouEmMim = (playerIndex === G.meuIndice);
 
         if (_clicouEmMim) {
           data = [
@@ -1812,8 +1812,8 @@ function getAccounts() {
 
     function euSouJogadorDaVez() {
       if (!isOnlineMode) return true;
-      if (G.turn === 0) return currentUser === G.p1Name;
-      return currentUser === G.p2Name;
+      if (typeof G.meuIndice === 'undefined') return false;
+      return G.turn === G.meuIndice;
     }
 
     function limparOnline() {
@@ -1912,6 +1912,7 @@ function getAccounts() {
         G.online = true;
         G.salald = salald;
         G.p1Name = nomeJogador;
+        G.meuIndice = 0;
         G.p2Name = 'Aguardando...';
         if (salaUnsubscribe) salaUnsubscribe();
         salaUnsubscribe = salaRef.onSnapshot(function(doc) {
@@ -1947,7 +1948,7 @@ function getAccounts() {
             return;
           }
         }
-        if (data.jogador1 === nomeJogador || data.jogador2 === nomeJogador) {
+        if (data.jogador2 === nomeJogador) {
           document.getElementById('sala-overlay').classList.remove('show');
           iniciarJogoOnline(salald, nomeJogador, data);
           return;
@@ -1993,6 +1994,7 @@ function getAccounts() {
       G.vsIA = false;
       G.over = false;
       G.mode = 'move';
+      G.meuIndice = (nomeJogador === data.jogador1) ? 0 : 1;
       G.sel = null;
       G.moves = [];
       gameActive = true;
@@ -2062,7 +2064,7 @@ function getAccounts() {
       function desistirPartida() {
         if (!isOnlineMode || !salaAtual || !G.online) return;
         if (!confirm('Tem certeza que deseja desistir? Você perderá a partida.')) return;
-        var _souP1 = (currentUser === G.p1Name);
+        var _souP1 = (G.meuIndice === 0);
         var _vencNome = _souP1 ? G.p2Name : G.p1Name;
         if (window._hbInterval) clearInterval(window._hbInterval);
         db.collection('salas').doc(salaAtual).update({
@@ -2983,6 +2985,7 @@ function getAccounts() {
 
     // ===== Desenho do tabuleiro =====
     function draw() {
+      if (typeof isOnlineMode !== 'undefined' && isOnlineMode) { canvas.style.transform = (G.meuIndice === 1) ? 'rotate(180deg)' : 'none'; }
       if (!BOARD || BOARD < 10) return;
       ctx.clearRect(0,0,BOARD,BOARD);
       ctx.fillStyle='#1a1410'; rr(0,0,BOARD,BOARD,14); ctx.fill();
@@ -3476,7 +3479,7 @@ function getAccounts() {
     function getEventXY(e) {
       var rect = canvas.getBoundingClientRect();
       var t = e.touches ? e.touches[0] : e;
-      return [(t.clientX - rect.left) * (BOARD / rect.width), (t.clientY - rect.top) * (BOARD / rect.height)];
+      var _x = (t.clientX - rect.left) * (BOARD / rect.width); var _y = (t.clientY - rect.top) * (BOARD / rect.height); if (typeof isOnlineMode !== 'undefined' && isOnlineMode && G.meuIndice === 1) { _x = BOARD - _x; _y = BOARD - _y; } return [_x, _y];
     }
     function nearestNode(px,py,list,th) {
       var best = null, bestD = th * th;
