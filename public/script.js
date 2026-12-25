@@ -21,7 +21,7 @@
     var ACCOUNTS_KEY = 'quoridor_accounts_v2';
     var currentUser = null;
 var deviceId = null;
-var SESSION_TIMEOUT = 60 * 60 * 1000; // 60 min
+var SESSION_TIMEOUT = 60 * 1000; // 60 segundos — fechar a aba libera em ate 60s
 
     // ============================================================
     // SKINS PRÉ-DEFINIDAS
@@ -61,7 +61,11 @@ var SESSION_TIMEOUT = 60 * 60 * 1000; // 60 min
       { id: 'meteoro', nome: 'Meteoro', forma: 'circle', cor1: '#ff8c00', cor2: '#8b0000', preco: 7500, raridade: 'rara', efeito: 'meteor', categoria: 'raras' },
       { id: 'lava', nome: 'Lava', forma: 'circle', cor1: '#ff4500', cor2: '#8b0000', preco: 8000, raridade: 'rara', efeito: 'lava', categoria: 'raras' },
       { id: 'aurora', nome: 'Aurora', forma: 'circle', cor1: '#00ff7f', cor2: '#8a2be2', preco: 8500, raridade: 'rara', efeito: 'aurora', categoria: 'raras' },
-      { id: 'espectral', nome: 'Espectral', forma: 'circle', cor1: '#ffffff', cor2: '#d3d3d3', preco: 9000, raridade: 'rara', efeito: 'spectral', categoria: 'raras' }
+      { id: 'espectral', nome: 'Espectral', forma: 'circle', cor1: '#ffffff', cor2: '#d3d3d3', preco: 9000, raridade: 'rara', efeito: 'spectral', categoria: 'raras' },
+      // Eventos — Natal
+      { id: 'natal_noel', nome: 'Papai Noel', forma: 'circle', cor1: '#c62828', cor2: '#7f1d1d', preco: 2000, categoria: 'eventos', emoji: '🎅' },
+      { id: 'natal_arvore', nome: 'Árvore de Natal', forma: 'circle', cor1: '#1b7a43', cor2: '#0b3d22', preco: 2000, categoria: 'eventos', emoji: '🎄' },
+      { id: 'natal_neve', nome: 'Boneco de Neve', forma: 'circle', cor1: '#ffffff', cor2: '#bcd8f0', preco: 2000, categoria: 'eventos', emoji: '⛄' }
     ];
 
     // ============================================================
@@ -546,7 +550,7 @@ var SESSION_TIMEOUT = 60 * 60 * 1000; // 60 min
         medalDiv.style.cssText = 'display:flex;flex-direction:column;align-items:center;cursor:pointer;';
         medalDiv.innerHTML = '<span class="medal-svg">' + medal.svg(unlocked) + '</span>';
         (function(m) {
-          medalDiv.addEventListener('click', function() { alert(m.nome + ': ' + m.desc); });
+          medalDiv.addEventListener('click', function() { window.avisoJogo(m.nome + ': ' + m.desc); });
         })(medal);
         row.appendChild(medalDiv);
       }
@@ -567,18 +571,32 @@ var SESSION_TIMEOUT = 60 * 60 * 1000; // 60 min
 }
 
 function updateSessionAlive() {
-    if (currentUser && window.currentUserId) {
+    // PATCH-40: so escreve o sinal se o Auth tambem estiver
+    // logado. Antes bastava o nome/uid restaurado do cache e o
+    // sinal recriava a sessao depois do SAIR.
+    if (currentUser && window.currentUserId && firebase.auth().currentUser) {
+        // So lastSeen: o dono da sessao e definido no LOGIN.
+        // Se o sinal reescrevesse o deviceId, o aparelho
+        // antigo roubava a sessao de volta do login novo.
         db.collection('sessions').doc(window.currentUserId).set({
-            deviceId: deviceId,
             lastSeen: Date.now()
         }, { merge: true }).catch(console.error);
+        // PRESENCA PUBLICA: bolinha verde na Classificacao.
+        // A sessao e privada pelas regras, entao o sinal vai
+        // pro documento do jogador, a cada 10s.
+        if (firebase.auth().currentUser && firebase.auth().currentUser.uid === window.currentUserId && Date.now() - (window._presencaEm || 0) >= 10000) {
+            window._presencaEm = Date.now();
+            db.collection('users').doc(window.currentUserId).set({
+                lastSeenOnline: Date.now()
+            }, { merge: true }).catch(function(){});
+        }
     }
 }
 
 var sessionUpdateInterval = null;
 function startSessionAlive() {
     if (sessionUpdateInterval) clearInterval(sessionUpdateInterval);
-    sessionUpdateInterval = setInterval(updateSessionAlive, 30000);
+    sessionUpdateInterval = setInterval(updateSessionAlive, 10000);
 }
 
 function getAccounts() {
@@ -593,15 +611,6 @@ function getAccounts() {
       localStorage.setItem(ACCOUNTS_KEY, JSON.stringify(accounts));
     }
 
-    function hashPassword(pwd) {
-      var hash = 0;
-      for (var i = 0; i < pwd.length; i++) {
-        var char = pwd.charCodeAt(i);
-        hash = ((hash << 5) - hash) + char;
-        hash = hash & hash;
-      }
-      return 'h' + hash.toString(36);
-    }
 
     // Converte o nome de usuário em um e-mail técnico
     // usado internamente pelo Firebase Authentication.
@@ -640,7 +649,12 @@ function getAccounts() {
         equippedSkin: 'classic',
         localGames: 0,
         expertWins: 0,
-        medals: []
+        medals: [],
+        trofeusArena: [],
+        finaisArena: 0,
+        conquistaEquipada: null,
+        tituloArena: null,
+        temporadaAtual: null
       };
     }
 
@@ -707,7 +721,6 @@ function getAccounts() {
           uid: userId,
           username: username,
           normalizedUsername: normalizedUsername,
-          emailAuth: email,
           stats: stats,
           createdAt: firebase.firestore.FieldValue.serverTimestamp()
         }, { merge: false });
@@ -716,7 +729,6 @@ function getAccounts() {
           username: username,
           uid: userId,
           userId: userId,
-          emailAuth: email,
           createdAt: firebase.firestore.FieldValue.serverTimestamp()
         }, { merge: false });
 
@@ -810,16 +822,39 @@ function getAccounts() {
 
           var doc = await db.collection('users').doc(user.uid).get();
 
-          // LOGIN NUNCA cria users/{uid}. Se nao existe, a conta esta incompleta.
+          var data, displayName, stats;
           if (!doc.exists) {
-            try { await firebase.auth().signOut(); } catch (e) {}
-            window.lastAuthError = 'A conta existe no Authentication, mas o perfil do jogador nao foi encontrado.';
-            return false;
+            // CONTA ORFA: existe no Authentication, mas o perfil sumiu
+            // do Firestore (ex.: Firestore apagado). Recria o perfil
+            // e deixa entrar, em vez de travar o login.
+            try {
+              stats = defaultUserStats();
+              // CONTA EXCLUIDA: recria zerada, sem reaproveitar dados do celular.
+              await db.collection('users').doc(user.uid).set({
+                uid: user.uid,
+                username: username,
+                normalizedUsername: normalizedUsername,
+                stats: stats,
+                createdAt: firebase.firestore.FieldValue.serverTimestamp()
+              });
+              await db.collection('usernames').doc(normalizedUsername).set({
+                uid: user.uid,
+                username: username,
+                createdAt: firebase.firestore.FieldValue.serverTimestamp()
+              });
+              data = { username: username, normalizedUsername: normalizedUsername, stats: stats };
+              displayName = username;
+            } catch (eRepA2) {
+              try { await firebase.auth().signOut(); } catch (e) {}
+              window.lastAuthError = 'A conta existe no Authentication, mas o perfil do jogador nao foi encontrado.';
+              return false;
+            }
+          } else {
+            data = doc.data() || {};
+            displayName = data.username || username;
+            if (data.username && data.username.toLowerCase() !== username.toLowerCase()) { displayName = username; db.collection('users').doc(user.uid).set({ username: username, normalizedUsername: username.toLowerCase() }, { merge: true }).catch(function(){}); } // PATCH-43: corrige nome misturado de outra conta
+            stats = data.stats || defaultUserStats();
           }
-
-          var data = doc.data() || {};
-          var displayName = data.username || username;
-          var stats = data.stats || defaultUserStats();
 
           var accounts = getAccounts();
           accounts[displayName] = {
@@ -876,7 +911,7 @@ function getAccounts() {
       try {
         var authUser = firebase.auth().currentUser;
 
-        if (authUser) {
+        if (authUser && window.currentUserId && authUser.uid === window.currentUserId) { // PATCH-43: so grava se o Auth for desta conta
           db.collection('users')
             .doc(authUser.uid)
             .set({
@@ -916,6 +951,7 @@ function getAccounts() {
     // RANK (PATENTE) FUNCTIONS
     // ============================================================
     function obterPatente(points) {
+      points = Math.max(0, Number(points) || 0);
       var acumulado = 0;
       for (var i = 0; i < PATENTES.length; i++) {
         var p = PATENTES[i];
@@ -957,8 +993,8 @@ function getAccounts() {
         var total = p.subdivisoes * p.pontosPorSub;
         if (points < acumulado + total || p.nome === 'Imortal') {
           var pts = points - acumulado;
-          var idx = Math.floor(pts / p.pontosPorSub);
-          return Math.min(100, Math.max(0, ((pts - idx * p.pontosPorSub) / p.pontosPorSub) * 100));
+          if (p.nome === 'Imortal') return 100;
+          return Math.min(100, Math.max(0, (pts / total) * 100));
         }
         acumulado += total;
       }
@@ -1066,6 +1102,509 @@ function getAccounts() {
       document.getElementById('title-search').value = '';
       titleSearchQuery = '';
     }
+
+    function ligarRankingTempoReal(){if(window.rankingTempoRealOff)return;try{window.rankingTempoRealOff=db.collection('users').onSnapshot(function(snap){window._rankingJogadores=coletarJogadoresRanking(snap);var _sig=window._rankingJogadores.map(function(p){return p.n+'|'+p.e+'|'+p.v+'|'+(rankingOnline(p)?1:0);}).join(';');if(_sig===window._rankingSig)return;window._rankingSig=_sig;clearTimeout(window.rankingTempoRealTimer);window.rankingTempoRealTimer=setTimeout(function(){var ov=document.getElementById('ranking-overlay');if(ov&&ov.classList.contains('show'))renderRanking();var oa=document.getElementById('amigos-overlay');if(oa&&oa.classList.contains('show')){if(window._amigosSnap&&window._amigosDesenhar)window._amigosDesenhar(window._amigosSnap);else renderAmigos();}},300);},function(){window.rankingTempoRealOff=null;var sub=document.getElementById('ranking-subtitulo');if(sub)sub.textContent=sub.textContent.replace(' • ● ao vivo','');});}catch(e){window.rankingTempoRealOff=null;}}
+    function desligarPresencaSeFechado(){var ov=document.getElementById('ranking-overlay'),oa=document.getElementById('amigos-overlay');if(ov&&ov.classList.contains('show'))return;if(oa&&oa.classList.contains('show'))return;clearTimeout(window.rankingTempoRealTimer);if(window.rankingTempoRealOff){try{window.rankingTempoRealOff();}catch(e){}window.rankingTempoRealOff=null;}window._rankingSig=null;}
+    function openRanking(){window._rankingMinhaPos=null;window._rankingAvisoPos=false;try{window.rankingPosAnterior=parseInt(localStorage.getItem('quoridor_ranking_pos_'+(typeof currentUser!='undefined'?currentUser:''))||'',10)||null;}catch(e){window.rankingPosAnterior=null;}var l=document.getElementById('ranking-list');if(l)l.innerHTML='<div style="text-align:center;padding:20px;color:#b8a99a">Carregando...</div>';var pd=document.getElementById('ranking-podio');if(pd)pd.style.display='none';var ec=document.getElementById('ranking-eu-card');if(ec)ec.style.display='none';document.getElementById('ranking-overlay').classList.add('show');renderRanking();ligarRankingTempoReal();}
+    function closeRanking(){clearTimeout(window.rankingBuscaTimer);try{if(window._rankingMinhaPos&&typeof currentUser!='undefined'&&currentUser)localStorage.setItem('quoridor_ranking_pos_'+currentUser,String(window._rankingMinhaPos));}catch(e){}document.getElementById('ranking-overlay').classList.remove('show');desligarPresencaSeFechado();window.rankingBusca='';var b=document.getElementById('ranking-busca');if(b)b.value='';window.rankingFiltroPatente='';var f=document.getElementById('ranking-filtro-patente');if(f)f.value='';window.rankingOrdem='elo';document.querySelectorAll('.ranking-aba').forEach(function(bt){bt.classList.toggle('ativa',bt.getAttribute('data-ordem')==='elo');});}
+    function escHtml(v){return String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
+    function numSeguro(v){var n=Number(v);return isFinite(n)?n:0;}
+    function coletarJogadoresRanking(s){var r=[];s.forEach(function(d){var a=d.data()||{},t=a.stats||{};r.push({uid:d.id,n:String(a.username||d.id),e:numSeguro(t.rankPoints),v:numSeguro(t.wins),nv:numSeguro(t.level)||1,j:numSeguro(t.games),sk:String(t.equippedSkin||'classic'),tt:String(t.equippedTitle||'Recruta'),st:numSeguro(t.streak),pc:numSeguro(t.games)?Math.min(1,numSeguro(t.wins)/numSeguro(t.games)):0,on:numSeguro(a.lastSeenOnline),sem:(function(){var h=Array.isArray(t.history)?t.history:[],limite=Date.now()-7*24*60*60*1000,c=0;for(var i=0;i<h.length;i++){if(h[i]&&h[i].result==='Vitória'&&numSeguro(h[i].date)>=limite)c++;}return c;})()});});return r;}
+    function rankingOnline(p){return !!(p&&(p.on&&Date.now()-p.on<40000||(typeof currentUser!='undefined'&&currentUser&&p.n&&p.n.toLowerCase()===String(currentUser).toLowerCase())));}
+    function meuUidAmigos(){try{var u=firebase.auth().currentUser;if(u&&u.uid)return u.uid;}catch(e){}return window.currentUserId||null;}
+    function amizadeId(uidA,uidB){return [uidA,uidB].sort().join('_');}
+    function uidDoJogador(nome){var l=window._rankingJogadores||[];for(var i=0;i<l.length;i++){if(l[i].n.toLowerCase()===String(nome).toLowerCase())return l[i].uid;}return null;}
+    function pedirAmizade(nome,btn){var meuUid=meuUidAmigos(),alvoUid=uidDoJogador(nome);if(!meuUid||!alvoUid){avisoDesafio('Não foi possível enviar o pedido.');return;}if(meuUid===alvoUid){avisoDesafio('Você não pode adicionar a si mesmo.');return;}btn.disabled=true;btn.textContent='Enviando...';var _refAmiz=db.collection('amizades').doc(amizadeId(meuUid,alvoUid));_refAmiz.get().then(function(d){if(d.exists){var _a=d.data()||{};if(_a.status==='bloqueada'){btn.textContent='🚫 Bloqueio ativo';avisoDesafio('Há um bloqueio entre vocês.');}else if(_a.status==='aceita'){btn.textContent='✅ Vocês são amigos';avisoDesafio('Vocês já são amigos.');}else{btn.textContent=_a.de===meuUid?'⏳ Pedido enviado':'📩 Pedido recebido';avisoDesafio('Já existe um pedido entre vocês.');}return;}_refAmiz.set({membros:[meuUid,alvoUid].sort(),de:meuUid,para:alvoUid,deNome:currentUser,paraNome:nome,status:'pendente',criadoEm:Date.now()}).then(function(){btn.textContent='⏳ Pedido enviado';avisoDesafio('Pedido de amizade enviado para '+nome+'.');});}).catch(function(err){btn.disabled=false;btn.textContent='➕ Adicionar amigo';avisoDesafio(err&&err.code==='permission-denied'?'Não foi possível enviar: esta aba não é a dona do login. Use uma aba anônima pra segunda conta.':'Não foi possível enviar o pedido.');});}
+    function botaoBloquear(nome,content){var meuUid=meuUidAmigos(),alvoUid=uidDoJogador(nome);if(!meuUid||!alvoUid||meuUid===alvoUid)return;var bb=document.createElement('button');bb.textContent='🚫 Bloquear jogador';bb.style.cssText='width:100%;margin-top:10px;background:rgba(233,69,96,0.10);border:1px solid rgba(233,69,96,0.5);color:#ff8fa3;border-radius:12px;padding:12px;font-weight:bold;font-size:15px;cursor:pointer;';var ref=db.collection('amizades').doc(amizadeId(meuUid,alvoUid));ref.get().then(function(d){var a=d.exists?(d.data()||{}):{};if(a.status==='bloqueada'&&a.de===meuUid){bb.textContent='✅ Desbloquear jogador';}}).catch(function(){});bb.onclick=function(){ref.get().then(function(d){var a=d.exists?(d.data()||{}):null;if(a&&a.status==='bloqueada'&&a.de!==meuUid){avisoDesafio('Este jogador te bloqueou.');return;}if(a&&a.status==='bloqueada'&&a.de===meuUid){ref.delete().then(function(){bb.textContent='🚫 Bloquear jogador';avisoDesafio('Jogador desbloqueado.');});return;}var membros=[meuUid,alvoUid].sort();ref.set({membros:membros,de:meuUid,para:alvoUid,deNome:currentUser,paraNome:nome,status:'bloqueada',criadoEm:Date.now()}).then(function(){bb.textContent='✅ Desbloquear jogador';avisoDesafio('Jogador bloqueado.');}).catch(function(){avisoDesafio('Não foi possível bloquear.');});}).catch(function(){avisoDesafio('Não foi possível bloquear.');});};content.appendChild(bb);}
+    function botaoAmizade(nome,content){var meuUid=meuUidAmigos(),alvoUid=uidDoJogador(nome);if(!meuUid||!alvoUid||meuUid===alvoUid)return;var ba=document.createElement('button');ba.textContent='➕ Adicionar amigo';ba.style.cssText='width:100%;margin-top:10px;background:rgba(255,215,140,0.12);border:1px solid rgba(255,215,0,0.45);color:#ffd700;border-radius:12px;padding:12px;font-weight:bold;font-size:15px;cursor:pointer;';ba.onclick=function(){pedirAmizade(nome,ba);};content.appendChild(ba);db.collection('amizades').doc(amizadeId(meuUid,alvoUid)).get().then(function(d){if(!d.exists)return;var a=d.data()||{};ba.disabled=true;ba.style.opacity='0.75';ba.textContent=a.status==='bloqueada'?'🚫 Bloqueio ativo':a.status==='aceita'?'✅ Vocês são amigos':(a.de===meuUid?'⏳ Pedido enviado':'📩 Pedido recebido');}).catch(function(){});}
+    function buscarAmigo(){var inp=document.getElementById('amigos-busca');var res=document.getElementById('amigos-busca-resultado');if(!inp||!res)return;if(!window._relacionadosUids){res.innerHTML='<div style="color:#b8a99a;padding:6px">Carregando amigos...</div>';return;}var termo=inp.value.trim().toLowerCase();if(termo.length<2){res.innerHTML='';return;}function desenhar(lista){var achados=lista.filter(function(p){return (p.n.toLowerCase().indexOf(termo)>=0||String(p.uid).toLowerCase().indexOf(termo)>=0)&&p.n.toLowerCase()!==(currentUser||'').toLowerCase()&&p.uid!==meuUidAmigos()&&!(window._relacionadosUids&&window._relacionadosUids[p.uid]);}).slice(0,5);if(!achados.length){res.innerHTML='<div style="color:#b8a99a;padding:6px">Nenhum jogador com esse nome.</div>';return;}res.innerHTML=achados.map(function(p){return '<div class="amigo-row">'+rankingAvatarHtml(p.n,p.sk,'ranking-avatar')+'<span class="amigo-info"><div class="amigo-nome"><span class="ranking-online-dot'+(rankingOnline(p)?'':' ranking-offline-dot')+'"></span>'+escHtml(p.n)+'</div><div class="amigo-sub">'+p.e+' ELO</div></span><button class="amigo-btn" data-adicionar="'+escHtml(p.n)+'">➕ Adicionar</button></div>';}).join('');pintarSkinsRanking(res);}if(window._rankingJogadores){desenhar(window._rankingJogadores);return;}res.innerHTML='<div style="color:#b8a99a;padding:6px">Buscando...</div>';db.collection('users').get().then(function(s){window._rankingJogadores=coletarJogadoresRanking(s);desenhar(window._rankingJogadores);}).catch(function(){res.innerHTML='<div style="color:#b8a99a;padding:6px">Não foi possível buscar.</div>';});}
+    function openAmigos(){var ov=document.getElementById('amigos-overlay');if(!ov)return;ov.classList.add('show');ligarRankingTempoReal();renderAmigos();}
+    function closeAmigos(){var ov=document.getElementById('amigos-overlay');if(ov)ov.classList.remove('show');desligarPresencaSeFechado();var oc=document.getElementById('amigos-confirmar-overlay');if(oc)oc.classList.remove('show');if(window._amigosOff){window._amigosOff();window._amigosOff=null;window._amigosUid=null;}}
+    function limparAmigosAoSair(){closeAmigos();clearTimeout(window._amigosBuscaTimer);var b=document.getElementById('amigos-busca');if(b)b.value='';var r=document.getElementById('amigos-busca-resultado');if(r)r.innerHTML='';var l=document.getElementById('amigos-list');if(l)l.innerHTML='';var s=document.getElementById('amigos-subtitulo');if(s)s.textContent='';window._relacionadosUids={};window._amigosAba='amigos';window._amigosForcar=false;}
+    function renderAmigos(){var l=document.getElementById('amigos-list');var sub=document.getElementById('amigos-subtitulo');if(!l)return;var meuUid=meuUidAmigos();if(!meuUid){l.innerHTML='<div style="text-align:center;padding:20px;color:#b8a99a">Entre na sua conta pra ver os amigos.</div>';return;}if(window._amigosOff&&window._amigosUid===meuUid&&!window._amigosForcar)return;window._amigosForcar=false;l.innerHTML='<div style="text-align:center;padding:20px;color:#b8a99a">Carregando...</div>';if(window._amigosOff){window._amigosOff();window._amigosOff=null;}window._amigosUid=meuUid;window._relacionadosUids=null;var desenharAmigos=function(s){var l=document.getElementById('amigos-list');var sub=document.getElementById('amigos-subtitulo');if(!l)return;var pedidos=[],amigos=[],enviados=[],bloqueados=[];window._relacionadosUids={};s.forEach(function(d){var a=d.data()||{};a.id=d.id;if(a.membros&&a.membros.length===2&&a.membros[0]===a.membros[1])return;(a.membros||[]).forEach(function(u){if(u!==meuUid)window._relacionadosUids[u]=true;});if(a.status==='bloqueada'){if(a.de===meuUid)bloqueados.push(a);}else if(a.status==='aceita')amigos.push(a);else if(a.para===meuUid)pedidos.push(a);else enviados.push(a);});if(sub)sub.textContent=amigos.length+(amigos.length===1?' amigo':' amigos');function outro(a){return a.de===meuUid?{uid:a.para,nome:a.paraNome}:{uid:a.de,nome:a.deNome};}
+      function estaOnline(a){var o=outro(a);var jog=(window._rankingJogadores||[]).filter(function(p){return p.uid===o.uid;});return !!(jog.length&&rankingOnline(jog[0]));}
+      function nomeDe(a){return String(outro(a).nome||'');}
+      amigos.sort(function(x,y){var ox=estaOnline(x)?0:1,oy=estaOnline(y)?0:1;if(ox!==oy)return ox-oy;return nomeDe(x).localeCompare(nomeDe(y));});
+      pedidos.sort(function(x,y){return nomeDe(x).localeCompare(nomeDe(y));});
+      enviados.sort(function(x,y){return nomeDe(x).localeCompare(nomeDe(y));});function linha(a,tipo){var o=outro(a);var jog=(window._rankingJogadores||[]).filter(function(p){return p.uid===o.uid;});if(jog.length&&jog[0].n)o.nome=jog[0].n;var on=jog.length&&rankingOnline(jog[0]);var botoes=tipo==='bloqueado'?'<button class="amigo-btn" data-acao="desbloquear" data-id="'+a.id+'">Desbloquear</button>':tipo==='pedido'?'<button class="amigo-btn" data-acao="aceitar" data-id="'+a.id+'">Aceitar</button><button class="amigo-btn recusar" data-acao="recusar" data-id="'+a.id+'">Recusar</button>':tipo==='amigo'?'<button class="amigo-btn" data-acao="chat" data-uid="'+escHtml(o.uid)+'" data-nome="'+escHtml(o.nome)+'">💬</button><button class="amigo-btn" data-acao="desafiar" data-nome="'+escHtml(o.nome)+'">⚔️</button><button class="amigo-btn recusar" data-acao="remover" data-id="'+a.id+'" data-nome="'+escHtml(o.nome)+'">Remover</button>':'<button class="amigo-btn recusar" data-acao="cancelar" data-id="'+a.id+'">Cancelar</button>';return '<div class="amigo-row" data-nome="'+escHtml(o.nome)+'">'+rankingAvatarHtml(o.nome,jog.length?jog[0].sk:'classic','ranking-avatar')+'<span class="amigo-info"><div class="amigo-nome"><span class="ranking-online-dot'+(on?'':' ranking-offline-dot')+'"></span>'+escHtml(o.nome)+'</div><div class="amigo-sub">'+(on?'Online':'Offline')+(jog.length?' • '+jog[0].e+' ELO':'')+'</div></span>'+botoes+'</div>';}var aba=window._amigosAba||'amigos';document.querySelectorAll('.amigos-aba').forEach(function(b){var t=b.getAttribute('data-amigos-aba');b.classList.toggle('ativa',t===aba);b.textContent=(t==='amigos'?'Amigos ('+amigos.length+')':t==='recebidos'?'Recebidos ('+pedidos.length+')':t==='bloqueados'?'Bloqueados ('+bloqueados.length+')':t==='arena'?'🏟️ Arena':'Enviados ('+enviados.length+')');});var h='';if(aba==='recebidos')h=pedidos.length?pedidos.map(function(a){return linha(a,'pedido');}).join(''):'<div style="color:#b8a99a;padding:6px">Nenhum pedido recebido.</div>';else if(aba==='enviados')h=enviados.length?enviados.map(function(a){return linha(a,'enviado');}).join(''):'<div style="color:#b8a99a;padding:6px">Nenhum pedido enviado.</div>';else if(aba==='arena'){h='<div id="amigos-arena-corpo" style="color:#b8a99a;padding:6px">Carregando Arena...</div>';setTimeout(function(){desenharAbaArena(amigos);},0);}else if(aba==='bloqueados')h=bloqueados.length?bloqueados.map(function(a){return linha(a,'bloqueado');}).join(''):'<div style="color:#b8a99a;padding:6px">Nenhum jogador bloqueado.</div>';else h=amigos.length?amigos.map(function(a){return linha(a,'amigo');}).join(''):'<div style="color:#b8a99a;padding:6px">Nenhum amigo ainda. Busque um jogador acima pra adicionar.</div>';l.innerHTML=h;pintarSkinsRanking(l);};window._amigosDesenhar=desenharAmigos;window._amigosOff=db.collection('amizades').where('membros','array-contains',meuUid).onSnapshot(function(s){window._amigosSnap=s;desenharAmigos(s);},function(){var l2=document.getElementById('amigos-list');if(l2)l2.innerHTML='<div style="text-align:center;padding:20px;color:#b8a99a">Não foi possível carregar os amigos.</div>';window._amigosOff=null;});}
+    document.addEventListener('click',function(ev){var row=ev.target.closest?ev.target.closest('.amigo-row'):null;if(!row)return;if(ev.target.closest('button'))return;var nome=row.getAttribute('data-nome');if(nome&&typeof openInspectRanking==='function')openInspectRanking(nome);});
+    document.addEventListener('click',function(ev){if(ev.target&&ev.target.id==='amigos-confirmar-overlay')ev.target.classList.remove('show');});
+    document.addEventListener('keydown',function(ev){if(ev.key==='Escape'){var ov=document.getElementById('amigos-confirmar-overlay');if(ov)ov.classList.remove('show');}});
+    window.avisoJogo=function(texto){if(typeof window.confirmarAcaoJogo==='function'){window.confirmarAcaoJogo('Aviso',String(texto),'OK',function(){});var c=document.getElementById('amigos-confirmar-cancelar');if(c)c.style.display='none';var b=document.getElementById('amigos-confirmar-remover');if(b)b.onclick=function(){document.getElementById('amigos-confirmar-overlay').classList.remove('show');if(c)c.style.display='';};}else alert(texto);};
+    window.pedirSenhaSala=function(cb){var ov=document.getElementById('amigos-confirmar-overlay');if(!ov){cb(prompt('Digite a senha da sala:'));return;}ov.querySelector('h2').textContent='Sala privada';var tx=document.getElementById('amigos-confirmar-texto');tx.innerHTML='Digite a senha da sala:<br><input id="senha-sala-input" type="password" style="width:100%;margin-top:10px;padding:10px;border-radius:8px;border:1px solid rgba(212,163,115,0.5);background:rgba(0,0,0,0.35);color:#f0e6d3;font-size:16px;box-sizing:border-box">';var br=document.getElementById('amigos-confirmar-remover');br.textContent='Entrar';var bc=document.getElementById('amigos-confirmar-cancelar');bc.style.display='';ov.classList.add('show');setTimeout(function(){var i=document.getElementById('senha-sala-input');if(i)i.focus();},50);bc.onclick=function(){ov.classList.remove('show');cb(null);};br.onclick=function(){var i=document.getElementById('senha-sala-input');var v=i?i.value:'';ov.classList.remove('show');cb(v);};};
+    window.confirmarAcaoJogo=function(titulo,texto,botao,cb){var ov=document.getElementById('amigos-confirmar-overlay');if(ov)ov.style.zIndex='10001';if(!ov){if(confirm(texto))cb();return;}ov.querySelector('h2').textContent=titulo;document.getElementById('amigos-confirmar-texto').textContent=texto;var br=document.getElementById('amigos-confirmar-remover');br.textContent=botao;ov.classList.add('show');document.getElementById('amigos-confirmar-cancelar').onclick=function(){ov.classList.remove('show');};br.onclick=function(){ov.classList.remove('show');cb();};};
+    function confirmarRemoverAmigo(id,nome){var ov=document.getElementById('amigos-confirmar-overlay');var tx=document.getElementById('amigos-confirmar-texto');if(!ov||!tx)return;ov.querySelector('h2').textContent='Remover amigo?';document.getElementById('amigos-confirmar-remover').textContent='Remover';tx.textContent='Você vai remover '+(nome||'este jogador')+' da sua lista de amigos. Ele não será avisado.';ov.classList.add('show');document.getElementById('amigos-confirmar-cancelar').onclick=function(){ov.classList.remove('show');};document.getElementById('amigos-confirmar-remover').onclick=function(){ov.classList.remove('show');db.collection('amizades').doc(id).delete().then(function(){avisoDesafio('Amigo removido.');}).catch(function(){avisoDesafio('Não foi possível remover.');});};}
+    function meuUidChat(){try{var u=firebase.auth().currentUser;return u&&u.uid?u.uid:null;}catch(e){return null;}}
+    function fecharChatAmigo(){window._chatGeracao=(window._chatGeracao||0)+1;if(window._chatOff){window._chatOff();window._chatOff=null;}window._chatAmigo=null;var ov=document.getElementById('chat-amigo-overlay');if(ov)ov.classList.remove('show');}
+    function abrirChatAmigo(amigoUid,nome){
+      if(window._marcarNotifLido)window._marcarNotifLido();
+      var meuUid=meuUidChat();
+      if(!meuUid){avisoDesafio('Esta aba não é a dona do login. Use uma aba anônima pra segunda conta.');return;}
+      if(!amigoUid||amigoUid===meuUid)return;
+      fecharChatAmigo();
+      var geracao=window._chatGeracao;
+      var convId=amizadeId(meuUid,amigoUid);
+      db.collection('amizades').doc(convId).get().then(function(d){
+        if(geracao!==window._chatGeracao)return null;
+        var a=d.exists?(d.data()||{}):{};
+        if(a.status!=='aceita'){avisoDesafio('Só amigos podem conversar no chat privado.');return null;}
+        window._chatAmigo={uid:amigoUid,nome:nome||'Amigo',meuUid:meuUid,convId:convId};
+        var ov=document.getElementById('chat-amigo-overlay');
+        var titulo=document.getElementById('chat-amigo-titulo');
+        var lista=document.getElementById('chat-amigo-lista');
+        var input=document.getElementById('chat-amigo-input');
+        if(!ov||!titulo||!lista||!input)return null;
+        var _silTitulo=false;try{_silTitulo=localStorage.getItem('quoridor_chat_silencio_'+amigoUid)==='1';}catch(e){}
+        var _fuiSilenciado=(a.silenciadoPor||[]).indexOf(amigoUid)>=0;
+        titulo.textContent='💬 '+(nome||'Amigo')+((_silTitulo||_fuiSilenciado)?' 🔕':'');
+        if(_fuiSilenciado){input.disabled=true;input.placeholder='Você foi silenciado nesta conversa 🔕';}
+        else{input.disabled=false;input.placeholder='Escreva uma mensagem...';}
+        lista.innerHTML='<div class="chat-vazio">Carregando...</div>';
+        input.value='';
+        ov.classList.add('show');
+        document.getElementById('chat-amigo-fechar').onclick=fecharChatAmigo;
+        (function(){
+          var fechar=document.getElementById('chat-amigo-fechar');
+          var menuBtn=document.getElementById('chat-menu-btn');
+          if(!menuBtn){
+            menuBtn=document.createElement('button');menuBtn.id='chat-menu-btn';menuBtn.textContent='⋮';
+            menuBtn.style.cssText='background:none;border:none;color:#f0e6d3;font-size:22px;font-weight:800;cursor:pointer;padding:0 8px;line-height:1';
+            fechar.parentNode.insertBefore(menuBtn,fechar);
+            var menu=document.createElement('div');menu.id='chat-menu-opcoes';
+            menu.style.cssText='position:absolute;top:52px;right:14px;z-index:20;background:#241a12;border:2px solid rgba(212,163,115,0.55);border-radius:12px;padding:6px;display:none;min-width:210px;box-shadow:0 8px 24px rgba(0,0,0,0.5)';
+            document.getElementById('chat-amigo-card').style.position='relative';
+            document.getElementById('chat-amigo-card').appendChild(menu);
+          }
+          var menu=document.getElementById('chat-menu-opcoes');
+          menuBtn.onclick=function(ev){
+            ev.stopPropagation();
+            var silenciado=false;try{silenciado=localStorage.getItem('quoridor_chat_silencio_'+amigoUid)==='1';}catch(e){}
+            var opcoes=[
+              ['limpar','🧹 Limpar conversa'],
+              ['silenciar',silenciado?'🔔 Tirar silêncio':'🔕 Silenciar'],
+              ['perfil','👤 Ver perfil'],
+              ['desafiar','⚔️ Desafiar'],
+              ['bloquear','🚫 Bloquear']
+            ];
+            menu.innerHTML=opcoes.map(function(o){return '<button data-chat-menu="'+o[0]+'" style="display:block;width:100%;text-align:left;background:none;border:none;color:#f0e6d3;padding:11px 12px;border-radius:8px;cursor:pointer;font-size:15px">'+o[1]+'</button>';}).join('');
+            menu.style.display=menu.style.display==='block'?'none':'block';
+            menu.querySelectorAll('[data-chat-menu]').forEach(function(b){b.onclick=function(){
+              menu.style.display='none';
+              var acao=b.getAttribute('data-chat-menu');
+              if(acao==='limpar'){
+                window.confirmarAcaoJogo('Limpar conversa?','As mensagens somem só pra você e nunca voltam. O amigo continua vendo a conversa dele.','Limpar',function(){
+                  var agora=Date.now();
+                  try{localStorage.setItem('quoridor_chat_limpo_'+convId,String(agora));}catch(e){}
+                  window._chatLimpoBanco=agora;
+                  var dados={chatLimpo:{}};dados.chatLimpo[convId]=agora;
+                  db.collection('users').doc(meuUid).set(dados,{merge:true}).catch(function(){});
+                  lista.innerHTML='<div class="chat-vazio">Conversa limpa. Manda um oi! 👋</div>';
+                });
+              }else if(acao==='silenciar'){
+                try{if(silenciado)localStorage.removeItem('quoridor_chat_silencio_'+amigoUid);else localStorage.setItem('quoridor_chat_silencio_'+amigoUid,'1');}catch(e){}
+                db.collection('amizades').doc(convId).update({silenciadoPor:silenciado?firebase.firestore.FieldValue.arrayRemove(meuUid):firebase.firestore.FieldValue.arrayUnion(meuUid)}).catch(function(){});
+                avisoDesafio(silenciado?'Silêncio removido.':'Amigo silenciado.');
+                titulo.textContent='💬 '+(nome||'Amigo')+(silenciado?'':' 🔕');
+              }else if(acao==='perfil'){fecharChatAmigo();openInspectRanking(nome);}
+              else if(acao==='desafiar'){fecharChatAmigo();desafiarJogador(nome);}
+              else if(acao==='bloquear'){
+                window.confirmarAcaoJogo('Bloquear jogador?','Vocês deixam de ser amigos e ele não pode te desafiar nem mandar pedido.','Bloquear',function(){
+                  var membros=[meuUid,amigoUid].sort();
+                  db.collection('amizades').doc(convId).set({membros:membros,de:meuUid,para:amigoUid,deNome:currentUser,paraNome:nome,status:'bloqueada',criadoEm:Date.now()}).then(function(){fecharChatAmigo();avisoDesafio('Jogador bloqueado.');}).catch(function(){avisoDesafio('Não foi possível bloquear.');});
+                });
+              }
+            };});
+          };
+          document.addEventListener('click',function(){menu.style.display='none';});
+        })();
+        document.getElementById('chat-amigo-enviar').onclick=enviarMensagemChat;
+        input.onkeydown=function(ev){if(ev.key==='Enter'){ev.preventDefault();enviarMensagemChat();}};
+        var ref=db.collection('conversas').doc(convId);
+        return ref.get().then(function(cd){
+          if(geracao!==window._chatGeracao)return null;
+          if(cd.exists)return null;
+          return ref.set({membros:[meuUid,amigoUid].sort()});
+        }).then(function(){
+          if(geracao!==window._chatGeracao)return;
+          if(window._chatOff){window._chatOff();window._chatOff=null;}
+          if(window._chatSilencioOff)window._chatSilencioOff();
+          window._chatSilencioOff=db.collection('amizades').doc(convId).onSnapshot(function(d){
+            if(geracao!==window._chatGeracao)return;
+            var aa=d.exists?(d.data()||{}):{};
+            var fui=(aa.silenciadoPor||[]).indexOf(amigoUid)>=0;
+            var euSil=false;try{euSil=localStorage.getItem('quoridor_chat_silencio_'+amigoUid)==='1';}catch(e){}
+            titulo.textContent='💬 '+(nome||'Amigo')+((euSil||fui)?' 🔕':'');
+            input.disabled=fui;
+            input.placeholder=fui?'Você foi silenciado nesta conversa 🔕':'Escreva uma mensagem...';
+          },function(){});
+          window._chatLimpoBanco=0;
+          window._chatRender=function(s){
+            window._chatUltimoSnap=s;
+            if(geracao!==window._chatGeracao)return;
+            var msgs=[];s.forEach(function(m){msgs.push(m.data()||{});});
+            msgs.sort(function(x,y){return (x.em||0)-(y.em||0);});
+            var _limpoEm=0;try{_limpoEm=Number(localStorage.getItem('quoridor_chat_limpo_'+convId)||0);}catch(e){}
+            _limpoEm=Math.max(_limpoEm,window._chatLimpoBanco||0);
+            msgs=msgs.filter(function(m){return (m.em||0)>_limpoEm;});
+            var _diaAtual='';
+            lista.innerHTML=msgs.length?msgs.map(function(m){
+              var d=new Date(m.em||Date.now());
+              var dia=d.toLocaleDateString('pt-BR');
+              var hoje=new Date().toLocaleDateString('pt-BR');
+              var ontem=new Date(Date.now()-86400000).toLocaleDateString('pt-BR');
+              var sep='';
+              if(dia!==_diaAtual){_diaAtual=dia;sep='<div style="text-align:center;color:#b8a99a;font-size:12px;margin:10px 0 6px">'+(dia===hoje?'Hoje':dia===ontem?'Ontem':dia)+'</div>';}
+              var hora=d.toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'});
+              return sep+'<div class="chat-msg '+(m.de===meuUid?'eu':'ele')+'">'+escHtml(m.texto)+'<div style="font-size:10px;opacity:0.65;text-align:right;margin-top:2px">'+hora+'</div></div>';
+            }).join(''):'<div class="chat-vazio">Nenhuma mensagem ainda. Manda um oi! 👋</div>';
+            lista.scrollTop=lista.scrollHeight;
+          };
+          db.collection('users').doc(meuUid).get().then(function(d){
+            if(geracao!==window._chatGeracao)return;
+            var u=d.exists?(d.data()||{}):{};
+            window._chatLimpoBanco=Number((u.chatLimpo||{})[convId]||0);
+            if(window._chatUltimoSnap)window._chatRender(window._chatUltimoSnap);
+          }).catch(function(){});
+          window._chatOff=ref.collection('mensagens').orderBy('em').limitToLast(50).onSnapshot(window._chatRender,function(){
+            if(geracao!==window._chatGeracao)return;
+            lista.innerHTML='<div class="chat-vazio">Não foi possível carregar as mensagens.</div>';
+          });
+          input.focus();
+        });
+      }).catch(function(){
+        if(geracao!==window._chatGeracao)return;
+        fecharChatAmigo();
+        avisoDesafio('Não foi possível abrir o chat. Confira se as regras do chat foram publicadas.');
+      });
+    }
+    function enviarMensagemChat(){
+      var chat=window._chatAmigo;if(!chat)return;
+      var meuUid=meuUidChat();
+      if(!meuUid||meuUid!==chat.meuUid){avisoDesafio('Esta aba não é a dona do login. Use uma aba anônima pra segunda conta.');return;}
+      var input=document.getElementById('chat-amigo-input');
+      var btn=document.getElementById('chat-amigo-enviar');
+      if(!input||!btn||btn.disabled)return;
+      var texto=input.value.trim();
+      if(!texto)return;
+      if(texto.length>300){avisoDesafio('Mensagem muito longa: no máximo 300 caracteres.');return;}
+      btn.disabled=true;
+      db.collection('amizades').doc(chat.convId).get().then(function(d){
+        var a=d.exists?(d.data()||{}):{};
+        if(a.status!=='aceita'){avisoDesafio('Só amigos podem conversar no chat privado.');return null;}
+        if((a.silenciadoPor||[]).indexOf(chat.uid)>=0){avisoDesafio('Você foi silenciado nesta conversa 🔕');return null;}
+        return db.collection('conversas').doc(chat.convId).collection('mensagens').add({de:meuUid,texto:texto,em:Date.now()});
+      }).then(function(r){
+        if(r){input.value='';input.focus();}
+      }).catch(function(){
+        avisoDesafio('Não foi possível enviar a mensagem.');
+      }).then(function(){btn.disabled=false;});
+    }
+    // SINO: avisos discretos no canto, sem nome.
+    (function(){
+      var sino=document.createElement('button');sino.id='sino-notif';sino.innerHTML='🔔<span id="sino-bolinha" style="display:none;position:absolute;top:-4px;right:-4px;background:#e53935;color:#fff;border-radius:50%;min-width:18px;height:18px;font-size:11px;font-weight:800;line-height:18px;text-align:center;padding:0 4px"></span>';
+      sino.style.cssText='position:relative;width:30px;height:30px;border-radius:9px;border:2px solid rgba(212,163,115,0.55);background:rgba(26,20,16,0.95);font-size:14px;cursor:pointer;display:none;flex:0 0 auto;margin-left:auto;margin-right:8px;align-self:center';
+      (function(){
+        var nivel=document.getElementById('user-level');
+        if(nivel&&nivel.parentNode)nivel.parentNode.insertBefore(sino,nivel);
+        else document.body.appendChild(sino);
+      })();
+      var ov=document.createElement('div');ov.id='notif-overlay';ov.style.cssText='position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,0.65);display:none;align-items:center;justify-content:center;padding:18px;box-sizing:border-box';
+      ov.innerHTML='<div style="width:100%;max-width:380px;max-height:80vh;overflow:auto;background:#1a1410;border:2px solid rgba(212,163,115,0.55);border-radius:16px;padding:18px;color:#f0e6d3"><h2 style="margin:0 0 12px;font-size:19px">🔔 Avisos</h2><div id="notif-lista"></div><button id="notif-fechar" style="width:100%;margin-top:14px;padding:11px;border-radius:10px;border:1px solid rgba(212,163,115,0.5);background:transparent;color:#f0e6d3;font-weight:800;cursor:pointer">Fechar</button></div>';
+      document.body.appendChild(ov);
+      ov.addEventListener('click',function(e){if(e.target===ov)ov.style.display='none';});
+      document.getElementById('notif-fechar').onclick=function(){ov.style.display='none';};
+      window._notifs=[];
+      function leitura(){try{return Number(localStorage.getItem('quoridor_notif_leitura_'+(currentUser||''))||0);}catch(e){return 0;}}
+      window._marcarNotifLido=function(){marcarLido();};
+      function marcarLido(){try{localStorage.setItem('quoridor_notif_leitura_'+(currentUser||''),String(Date.now()));}catch(e){}window._notifs=[];desenharSino();}
+      function destravarSom(){
+        try{
+          var AC=window.AudioContext||window.webkitAudioContext;if(!AC)return;
+          window._notifAudio=window._notifAudio||new AC();
+          if(window._notifAudio.state==='suspended')window._notifAudio.resume();
+        }catch(e){}
+      }
+      document.addEventListener('pointerdown',destravarSom);
+      document.addEventListener('touchstart',destravarSom);
+      document.addEventListener('click',destravarSom);
+      function tocarNotif(){
+        try{if(navigator.vibrate)navigator.vibrate([120,60,120]);}catch(e){}
+        try{
+          var AC=window.AudioContext||window.webkitAudioContext;if(!AC)return;
+          window._notifAudio=window._notifAudio||new AC();
+          var ctx=window._notifAudio;if(ctx.state==='suspended')ctx.resume();
+          [0,0.28].forEach(function(atraso){
+            var o=ctx.createOscillator(),g=ctx.createGain();
+            o.type='sine';o.frequency.value=880;
+            g.gain.setValueAtTime(0.85,ctx.currentTime+atraso);
+            g.gain.exponentialRampToValueAtTime(0.001,ctx.currentTime+atraso+0.22);
+            o.connect(g);g.connect(ctx.destination);
+            o.start(ctx.currentTime+atraso);o.stop(ctx.currentTime+atraso+0.22);
+          });
+        }catch(e){}
+      }
+      function desenharSino(){var b=document.getElementById('sino-bolinha');if(!b)return;var n=window._notifs.length+(window._arenaAviso?1:0);b.style.display=n?'block':'none';b.textContent=n>9?'9+':n;document.querySelectorAll('[data-acao="chat"]').forEach(function(btn){var tem=window._notifs.some(function(x){return x.uid===btn.getAttribute('data-uid');});btn.style.position='relative';var dot=btn.querySelector('.chat-bolinha');if(tem&&!dot){dot=document.createElement('span');dot.className='chat-bolinha';dot.style.cssText='position:absolute;top:-4px;right:-4px;width:10px;height:10px;border-radius:50%;background:#e53935;border:2px solid #1a1410';btn.appendChild(dot);}if(!tem&&dot)dot.remove();});}
+      function buscar(){
+        var meuUid=(typeof meuUidAmigos==='function')?meuUidAmigos():null;
+        sino.style.display=(typeof currentUser!=='undefined'&&currentUser)?'block':'none';
+        if(!meuUid||!currentUser)return;
+        db.collection('amizades').where('membros','array-contains',meuUid).get().then(function(s){
+          var amigos=[];
+          s.forEach(function(d){var a=d.data()||{};a.id=d.id;if(a.status==='aceita')amigos.push(a);});
+          var desde=leitura()||(Date.now()-7*86400000);
+          window._ouvindoChat=window._ouvindoChat||{};
+          amigos.forEach(function(a){
+            if(window._ouvindoChat[a.id])return;
+            window._ouvindoChat[a.id]=db.collection('conversas').doc(a.id).collection('mensagens').orderBy('em','desc').limit(1).onSnapshot(function(){buscar();},function(){});
+          });
+          var promessas=amigos.map(function(a){
+            var outroUid=a.de===meuUid?a.para:a.de;
+            var outroNome=a.de===meuUid?a.paraNome:a.deNome;
+            return db.collection('conversas').doc(a.id).collection('mensagens').orderBy('em','desc').limit(50).get().then(function(ms){
+              var novas=[];
+              var silenciado=false;try{silenciado=localStorage.getItem('quoridor_chat_silencio_'+outroUid)==='1';}catch(e){}
+              ms.forEach(function(m){var v=m.data()||{};var chatAberto=window._chatAmigo&&window._chatAmigo.uid===outroUid;if(v.de!==meuUid&&v.em>desde&&!chatAberto&&!silenciado)novas.push({tipo:'mensagem',uid:outroUid,nome:outroNome,texto:v.texto,em:v.em});});
+              return novas;
+            }).catch(function(){return [];});
+          });
+          Promise.all(promessas).then(function(listas){
+            var msgs=[];listas.forEach(function(l){msgs=msgs.concat(l);});
+            msgs.sort(function(x,y){return y.em-x.em;});
+            var grupos={};
+            msgs.forEach(function(m){if(!grupos[m.uid])grupos[m.uid]={tipo:'mensagem',uid:m.uid,nome:m.nome,em:m.em,qtd:0};grupos[m.uid].qtd++;if(m.em>grupos[m.uid].em)grupos[m.uid].em=m.em;});
+            window._notifs=Object.keys(grupos).map(function(k){return grupos[k];}).sort(function(x,y){return y.em-x.em;});
+            var _maiorEm=window._notifs.length?window._notifs[0].em:0;
+            if(window._notifUltimoEm&&_maiorEm>window._notifUltimoEm)tocarNotif();
+            if(_maiorEm)window._notifUltimoEm=Math.max(window._notifUltimoEm||0,_maiorEm);
+            desenharSino();
+          });
+        }).catch(function(){});
+      }
+      setInterval(function(){sino.style.display=(typeof currentUser!=='undefined'&&currentUser)?'block':'none';},300);
+      function vigiaArenaSino(){
+        if(typeof currentUser==='undefined'||!currentUser||typeof db==='undefined')return;
+        Promise.all([
+          db.collection('config').doc('temporada').get(),
+          db.collection('config').doc('arena').get()
+        ]).then(function(r){
+          var t=r[0].exists?(r[0].data()||{}):{};
+          var a=r[1].exists?(r[1].data()||{}):{};
+          var chave='';
+          if(t.fim&&Date.now()>=t.fim-86400000-3*86400000)chave='agendamento-'+(t.numero||1);
+          if(a.finalista1&&a.finalista2&&(currentUser===a.finalista1||currentUser===a.finalista2))chave='convocacao-'+(a.temporada||1);
+          var lido='';try{lido=localStorage.getItem('quoridor_arena_aviso_'+currentUser)||'';}catch(e){}
+          window._arenaAviso=!!chave&&lido!==chave;
+          window._arenaAvisoChave=chave;
+          desenharSino();
+        }).catch(function(){});
+      }
+      setInterval(vigiaArenaSino,60000);setTimeout(vigiaArenaSino,2000);
+      setInterval(buscar,5000);setTimeout(buscar,300);
+      setInterval(desenharSino,1000);
+      sino.onclick=function(){destravarSom();
+        if(window._arenaAvisoChave){try{localStorage.setItem('quoridor_arena_aviso_'+(currentUser||''),window._arenaAvisoChave);}catch(e){}window._arenaAviso=false;desenharSino();}
+        var lista=document.getElementById('notif-lista');
+        if(!window._notifs.length){lista.innerHTML='<div style="color:#b8a99a;padding:8px">Nenhum aviso novo.</div>';}
+        else lista.innerHTML=window._notifs.map(function(n,i){
+          var _min=Math.max(0,Math.floor((Date.now()-n.em)/60000));
+          var _quando=_min<1?'agora mesmo':_min<60?('há '+_min+' min'):_min<1440?('há '+Math.floor(_min/60)+'h'):('há '+Math.floor(_min/1440)+'d');
+          var _data=new Date(n.em).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
+          return '<button data-notif="'+i+'" style="display:block;width:100%;text-align:left;margin:0 0 8px;padding:12px;border-radius:10px;border:1px solid rgba(212,163,115,0.4);background:rgba(255,255,255,0.04);color:#f0e6d3;cursor:pointer;font-size:15px">💬 <b>'+escHtml(n.nome)+'</b> te mandou '+(n.qtd>1?('<b>'+n.qtd+' mensagens</b>'):'uma mensagem')+'<div style="color:#b8a99a;font-size:12px;margin-top:3px">'+_quando+' • '+_data+'</div></button>';
+        }).join('');
+        lista.querySelectorAll('[data-notif]').forEach(function(b){b.onclick=function(){
+          var n=window._notifs[Number(b.getAttribute('data-notif'))];ov.style.display='none';
+          if(!n)return;
+          marcarLido();abrirChatAmigo(n.uid,n.nome);
+        };});
+        ov.style.display='flex';
+        Promise.all([
+          db.collection('config').doc('temporada').get(),
+          db.collection('config').doc('arena').get()
+        ]).then(function(r){
+          var t=r[0].exists?(r[0].data()||{}):{};
+          var a=r[1].exists?(r[1].data()||{}):{};
+          var avisos=[];
+          var _chave='';
+          if(t.fim&&Date.now()>=t.fim-86400000-3*86400000)_chave='agendamento-'+(t.numero||1);
+          if(a.finalista1&&a.finalista2&&(currentUser===a.finalista1||currentUser===a.finalista2))_chave='convocacao-'+(a.temporada||1);
+          var _lido='';try{_lido=localStorage.getItem('quoridor_arena_aviso_visto_'+currentUser)||'';}catch(e){}
+          var _mostrar=!!_chave&&_lido!==_chave;
+          if(_mostrar){try{localStorage.setItem('quoridor_arena_aviso_visto_'+currentUser,_chave);}catch(e){}}
+          if(t.fim&&_mostrar){
+            var abre=t.fim-86400000;
+            var quando=new Date(abre).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
+            avisos.push(Date.now()>=abre?'🎟️ <b>Agendamento da plateia aberto!</b> Corre pra Arena: são 100 lugares.':'🏟️ O agendamento da plateia da final abre em <b>'+quando+'</b>. São 100 lugares!');
+          }
+          if(_mostrar&&a.finalista1&&a.finalista2&&(currentUser===a.finalista1||currentUser===a.finalista2)){
+            avisos.push('🏆 <b>Você foi convocado pra final da Arena!</b> Combine o horário com o outro finalista.');
+          }
+          if(avisos.length){
+            var extra=avisos.map(function(txt){
+              return '<button data-aviso-arena="1" style="display:block;width:100%;text-align:left;margin:0 0 8px;padding:12px;border-radius:10px;border:1px solid rgba(255,215,0,0.55);background:rgba(255,215,0,0.08);color:#f0e6d3;cursor:pointer;font-size:15px">'+txt+'</button>';
+            }).join('');
+            if(lista.innerHTML.indexOf('Nenhum aviso')>=0)lista.innerHTML=extra;
+            else lista.innerHTML=extra+lista.innerHTML;
+            lista.querySelectorAll('[data-aviso-arena]').forEach(function(b){
+              b.onclick=function(){ov.style.display='none';if(typeof abrirArena==='function')abrirArena();};
+            });
+          }
+        }).catch(function(){});
+      };
+    })();
+    function acaoAmigos(ev){var b=ev.target.closest('[data-acao]');if(!b)return;var acao=b.getAttribute('data-acao'),id=b.getAttribute('data-id'),nome=b.getAttribute('data-nome');if(acao==='chat'){abrirChatAmigo(b.getAttribute('data-uid'),nome);return;}if(acao==='desafiar'){closeAmigos();desafiarJogador(nome);return;}if(acao==='remover'){confirmarRemoverAmigo(id,nome);return;}if(acao==='desbloquear'){b.disabled=true;db.collection('amizades').doc(id).delete().then(function(){avisoDesafio('Jogador desbloqueado.');}).catch(function(){b.disabled=false;avisoDesafio('Não foi possível desbloquear.');});return;}b.disabled=true;var ref=db.collection('amizades').doc(id);var p=acao==='aceitar'?ref.update({status:'aceita',aceitoEm:Date.now()}):ref.delete();p.then(function(){if(acao==='aceitar')avisoDesafio('Agora vocês são amigos! 🎉');renderAmigos();}).catch(function(){b.disabled=false;avisoDesafio('Não foi possível concluir.');});}
+    function posicaoUnica(lista,nome){var ordenada=lista.slice().sort(function(a,b){return (b.e-a.e)||(b.v-a.v)||a.n.localeCompare(b.n);});for(var i=0;i<ordenada.length;i++){if(ordenada[i].n.toLowerCase()===String(nome).toLowerCase())return i+1;}return ordenada.length+1;}
+    function renderRanking(){var l=document.getElementById('ranking-list');if(!l)return;var sub=document.getElementById('ranking-subtitulo');function desenhar(r){if(sub)sub.textContent='Top 100 • '+r.length+(r.length===1?' jogador':' jogadores')+(window.rankingTempoRealOff?' • ● ao vivo':'');var campo=window.rankingOrdem=='vitorias'?'v':window.rankingOrdem=='sequencia'?'st':window.rankingOrdem=='aproveitamento'?'pc':window.rankingOrdem=='semana'?'sem':'e';r.sort(function(a,b){return (b[campo]-a[campo])||(b.e-a.e)||(b.v-a.v)||a.n.localeCompare(b.n);});for(var k=0;k<r.length;k++){r[k].pos=k+1;r[k].ordem=k;}renderRankingPodio(r);var busca=(window.rankingBusca||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');if(busca)r=r.filter(function(p){return p.n.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').indexOf(busca)>=0;});var filtroPat=window.rankingFiltroPatente||'';if(filtroPat)r=r.filter(function(p){return typeof obterPatente=='function'&&obterPatente(p.e).nome===filtroPat;});r=r.slice(0,100);if(!r.length){l.innerHTML='<div style="text-align:center;padding:20px;color:#b8a99a">'+(busca||filtroPat?'Nenhum jogador encontrado.':'Nenhum jogador ainda.')+'</div>';renderRankingEu();return;}var h='';for(var i=0;i<r.length;i++){var p=r[i],patObj=typeof obterPatente=='function'?obterPatente(p.e):null,pat=patObj?patObj.nomeCompleto:'',patClasse=patObj?' pat-'+patObj.nome.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f-]/g,''):'',eu=typeof currentUser!='undefined'&&currentUser&&p.n.toLowerCase()===currentUser.toLowerCase();var medalha=p.ordem===0?'🥇':p.ordem===1?'🥈':p.ordem===2?'🥉':'';h+='<div class="ranking-row'+(p.ordem<3?' ranking-top'+(p.ordem+1):'')+(p.ordem<10?' ranking-top10':'')+(eu?' ranking-eu':'')+'" data-nome="'+escHtml(p.n)+'"><span class="ranking-pos">'+(medalha||(p.pos+'º'))+'</span>'+rankingAvatarHtml(p.n,p.sk,'ranking-avatar')+'<span class="ranking-info"><span class="ranking-nome"><span class="ranking-online-dot'+(rankingOnline(p)?'':' ranking-offline-dot')+'"></span>'+escHtml(p.n)+(eu?' (você)':'')+(p.st>=3?' <span class="ranking-streak">🔥'+p.st+'</span>':'')+'</span><span class="ranking-sub"><span class="ranking-titulo">'+escHtml(p.tt)+'</span> • '+(pat?'<span class="ranking-patente'+patClasse+'">'+pat+'</span> • ':'')+p.v+'V/'+p.j+' • '+Math.round(p.pc*100)+'% • Nv '+p.nv+'</span></span><span class="ranking-elo">'+(window.rankingOrdem=='vitorias'?p.v+'<span class="ranking-elo-label"> V</span>':window.rankingOrdem=='sequencia'?p.st+'<span class="ranking-elo-label"> 🔥</span>':window.rankingOrdem=='aproveitamento'?Math.round(p.pc*100)+'<span class="ranking-elo-label">%</span>':window.rankingOrdem=='semana'?p.sem+'<span class="ranking-elo-label"> V semana</span>':p.e+'<span class="ranking-elo-label"> ELO</span>')+'</span></div>';}l.innerHTML=h;pintarSkinsRanking(l);renderRankingEu();}if(window._rankingJogadores){desenhar(window._rankingJogadores.slice());return;}db.collection('users').get().then(function(s){if(!window._rankingJogadores)window._rankingJogadores=coletarJogadoresRanking(s);desenhar(window._rankingJogadores.slice());}).catch(function(){l.innerHTML='<div style="text-align:center;padding:20px;color:#b8a99a">Não foi possível carregar a classificação.</div>';var pd=document.getElementById('ranking-podio');if(pd)pd.style.display='none';});}
+    function mudarOrdemRanking(o){window.rankingOrdem=o;var abas=document.querySelectorAll('.ranking-aba');for(var i=0;i<abas.length;i++){abas[i].classList.toggle('ativa',abas[i].getAttribute('data-ordem')===o);}renderRanking();}
+    function rankingAvatarHtml(nome,skinId,classe){var skin=null;if(typeof SKINS!='undefined'){for(var i=0;i<SKINS.length;i++){if(SKINS[i].id===skinId){skin=SKINS[i];break;}}}if(!skin)return '<span class="'+classe+'">'+escHtml(String(nome||'?').charAt(0).toUpperCase())+'</span>';if(skin.emoji)return '<span class="'+classe+' ranking-avatar-emoji" title="'+skin.nome+'">'+skin.emoji+'</span>';return '<span class="'+classe+' ranking-avatar-skin" title="'+skin.nome+'"><canvas class="ranking-skin-canvas" data-skin="'+skin.id+'"></canvas></span>';}
+    function pintarSkinsRanking(raiz){if(!raiz||typeof SKINS=='undefined'||typeof drawSkinPreview!='function')return;var cs=raiz.querySelectorAll('.ranking-skin-canvas');for(var i=0;i<cs.length;i++){var id=cs[i].getAttribute('data-skin');for(var k=0;k<SKINS.length;k++){if(SKINS[k].id===id){drawSkinPreview(cs[i],SKINS[k]);break;}}}}
+    function compartilharPosicao(pos,elo){var pat=typeof obterPatente=='function'?obterPatente(elo).nomeCompleto:'';var texto='🏆 Estou em '+pos+'º lugar no Quoridor Online com '+elo+' ELO'+(pat?' ('+pat+')':'')+'! Joga comigo: https://quoridor-online-2823d.web.app';if(navigator.share){navigator.share({text:texto}).catch(function(){});}else if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(texto).then(function(){window.avisoJogo('Texto copiado! Cola onde quiser compartilhar.');}).catch(function(){window.avisoJogo(texto);});}else{window.avisoJogo(texto);}}
+    function avisoDesafio(msg){
+      var b=document.getElementById('desafio-aviso');
+      if(!b){b=document.createElement('div');b.id='desafio-aviso';b.style.cssText='position:fixed;bottom:24px;left:50%;transform:translateX(-50%);z-index:2000;background:rgba(26,20,16,0.97);border:2px solid #ffd700;border-radius:16px;padding:12px 18px;color:#f0e6d3;text-align:center;box-shadow:0 10px 40px rgba(0,0,0,0.8);max-width:92vw;font-weight:bold;';document.body.appendChild(b);}
+      b.textContent=msg;b.style.display='block';
+      clearTimeout(window._desafioAvisoTimer);
+      window._desafioAvisoTimer=setTimeout(function(){b.style.display='none';},4500);
+    }
+    function cancelarDesafioPendente(avisar){
+      if(!window._desafioPendenteId)return;
+      var id=window._desafioPendenteId;
+      clearTimeout(window._desafioExpiraTimer);
+      window._desafioCanceladoId=id;
+      window._desafioPendenteId=null;window._desafioPendenteAlvo=null;
+      var _refCancela=db.collection('salas').doc(id);
+      db.runTransaction(function(tx){return tx.get(_refCancela).then(function(d){if(d.exists&&d.data().status==='esperando')tx.delete(_refCancela);});}).catch(function(){});
+      if(typeof salaAtual!='undefined'&&salaAtual===id&&typeof limparOnline=='function')limparOnline();
+      if(avisar)avisoDesafio('Desafio cancelado.');
+    }
+    async function desafiarJogador(alvo){
+      if(!currentUser){window.avisoJogo('Faça login primeiro.');return;}
+      if(alvo.toLowerCase()===(currentUser||'').toLowerCase())return;
+      if(window._desafiando){avisoDesafio('Aguarde, enviando desafio...');return;}
+      if(!window._desafioPendenteId&&typeof isOnlineMode!='undefined'&&isOnlineMode&&salaAtual){window.avisoJogo('Você já tem uma sala aberta ou está numa partida.');return;}
+      var _alvoJog=(window._rankingJogadores||[]).filter(function(p){return p.n.toLowerCase()===alvo.toLowerCase();});
+      if(_alvoJog.length&&!rankingOnline(_alvoJog[0])){avisoDesafio('O jogador está offline no momento.');return;}
+      var _meuUidD=meuUidAmigos();if(_meuUidD&&_alvoJog.length&&_alvoJog[0].uid){var _refD=db.collection('amizades').doc(amizadeId(_meuUidD,_alvoJog[0].uid));var _snapD=null;try{_snapD=await _refD.get();}catch(e){}if(_snapD&&_snapD.exists&&(_snapD.data()||{}).status==='bloqueada'){avisoDesafio('Vocês não podem se desafiar: há um bloqueio entre vocês.');return;}}
+      window._desafiando=true;
+      function emPartida(snap,lado){var achou=false;snap.forEach(function(d){var dt=d.data();if(dt.status!=='em_andamento')return;var ls=lado===1?(dt.lastSeen1||0):(dt.lastSeen2||0);if(Date.now()-ls<45000)achou=true;});return achou;}
+      Promise.all([db.collection('salas').where('jogador1','==',alvo).get(),db.collection('salas').where('jogador2','==',alvo).get()]).then(function(rs){
+        if(emPartida(rs[0],1)||emPartida(rs[1],2)){window._desafiando=false;window.avisoJogo('O jogador desafiado está em uma partida no momento.');return;}
+        return db.collection('salas').where('jogador1','==',currentUser).get().then(function(snap){
+        var jaTem=false;
+        snap.forEach(function(d){if(d.id===window._desafioCanceladoId||d.id===window._desafioPendenteId)return;var dt=d.data();if(dt.status!=='esperando'&&dt.status!=='em_andamento')return;if(dt.desafioPara&&(dt.desafioRecusado||(dt.desafioExpiraEm&&dt.desafioExpiraEm<=Date.now()))){db.collection('salas').doc(d.id).delete().catch(function(){});return;}var vivo=(Date.now()-(dt.lastSeen1||0)<300000)||(dt.status==='em_andamento'&&Date.now()-(dt.lastSeen2||0)<30000);if(vivo)jaTem=true;else db.collection('salas').doc(d.id).delete().catch(function(){});});
+        if(jaTem){window._desafiando=false;window.avisoJogo('Você já tem uma sala aberta. Feche ela antes de desafiar.');return;}
+        if(window._desafioPendenteId)cancelarDesafioPendente(false);
+        if(typeof closeInspect=='function')closeInspect();
+        criarSala(currentUser,'','⚔️ Desafio pra '+alvo,alvo);
+        });
+      }).catch(function(){window._desafiando=false;window.avisoJogo('Erro ao desafiar. Tente de novo.');});
+    }
+    function limparDesafioAoSair(){
+      cancelarDesafioPendente(false);
+      recusarDesafiosRecebidos('saiu');
+      window._desafiosVistos={};window._desafiando=false;
+      var a=document.getElementById('desafio-aviso');if(a)a.style.display='none';
+      if(window.currentUserId)db.collection('users').doc(window.currentUserId).set({lastSeenOnline:0},{merge:true}).catch(function(){});
+    }
+    function recusarDesafioSeguro(id,motivo){
+      var ref=db.collection('salas').doc(id);
+      var dados={desafioRecusado:true};
+      if(motivo)dados.desafioMotivo=motivo;
+      db.runTransaction(function(tx){return tx.get(ref).then(function(d){if(d.exists&&d.data().status==='esperando'&&!d.data().desafioRecusado)tx.update(ref,dados);});}).catch(function(){});
+    }
+    function recusarDesafiosRecebidos(motivo,excetoId){
+      var ids=[];
+      if(window._desafioMostrandoId&&window._desafioMostrandoId!==excetoId)ids.push(window._desafioMostrandoId);
+      (window._desafioFila||[]).forEach(function(it){if(it.id!==excetoId)ids.push(it.id);});
+      window._desafioFila=[];window._desafioMostrando=false;window._desafioMostrandoId=null;
+      var b=document.getElementById('desafio-banner');if(b)b.style.display='none';
+      ids.forEach(function(id){recusarDesafioSeguro(id,motivo);});
+    }
+    function exibirDesafio(){
+      if(window._desafioMostrando)return;
+      var fila=window._desafioFila||[];
+      if(!fila.length)return;
+      var item=fila.shift();while(item&&item.expiraEm&&item.expiraEm<=Date.now())item=fila.shift();if(!item)return;window._desafioMostrando=true;window._desafioMostrandoId=item.id;
+      var b=document.getElementById('desafio-banner');
+      if(!b){b=document.createElement('div');b.id='desafio-banner';b.style.cssText='position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:2000;background:rgba(26,20,16,0.97);border:2px solid #ffd700;border-radius:16px;padding:14px 18px;color:#f0e6d3;text-align:center;box-shadow:0 10px 40px rgba(0,0,0,0.8);max-width:92vw;font-weight:bold;';document.body.appendChild(b);}
+      b.innerHTML='';
+      var msg=document.createElement('div');b.appendChild(msg);
+      var pintarContagem=function(){var r=item.expiraEm?Math.max(0,Math.ceil((item.expiraEm-Date.now())/1000)):null;msg.textContent='⚔️ '+item.quem+' te desafiou pra uma partida!'+(item.rodadas?' ('+item.rodadas+(item.rodadas===1?' rodada':' rodadas')+' • '+item.tempo+'s por jogada)':'')+(r!==null?' ('+r+'s)':'');if(r!==null&&r<=0){clearInterval(window._desafioContagemTimer);b.style.display='none';window._desafioMostrando=false;window._desafioMostrandoId=null;exibirDesafio();}};
+      pintarContagem();clearInterval(window._desafioContagemTimer);window._desafioContagemTimer=setInterval(pintarContagem,500);
+      var row=document.createElement('div');row.style.cssText='margin-top:10px;display:flex;gap:10px;justify-content:center;';
+      var ok=document.createElement('button');ok.textContent='✅ Aceitar';ok.style.cssText='background:#ffd700;border:none;color:#1a1410;border-radius:10px;padding:8px 18px;font-weight:bold;cursor:pointer;';
+      var no=document.createElement('button');no.textContent='❌ Recusar';no.style.cssText='background:rgba(212,163,115,0.15);border:1px solid #d4a373;color:#d4a373;border-radius:10px;padding:8px 18px;font-weight:bold;cursor:pointer;';
+      ok.onclick=function(){clearInterval(window._desafioContagemTimer);b.style.display='none';window._desafioMostrando=false;window._desafioMostrandoId=null;if(typeof gameActive!='undefined'&&gameActive){recusarDesafioSeguro(item.id,'em_partida');exibirDesafio();return;}if(window._desafioPendenteId&&window._desafioPendenteId!==item.id){cancelarDesafioPendente(false);}else if(typeof isOnlineMode!='undefined'&&isOnlineMode&&salaAtual&&salaAtual!==item.id){var _minhaSala=salaAtual;db.collection('salas').doc(_minhaSala).delete().catch(function(){});if(typeof limparOnline=='function')limparOnline();}if(typeof closeInspect=='function')closeInspect();if(typeof closeRanking=='function')closeRanking();entrarSala(item.id,currentUser,false,'');};
+      no.onclick=function(){clearInterval(window._desafioContagemTimer);b.style.display='none';window._desafioMostrando=false;window._desafioMostrandoId=null;recusarDesafioSeguro(item.id);exibirDesafio();};
+      row.appendChild(ok);row.appendChild(no);b.appendChild(row);
+      b.style.display='block';
+    }
+    function vigiaDesafios(){
+      if(window._vigiaDesafioTimer)return;
+      window._vigiaDesafioTimer=setInterval(function(){
+        var eu=(typeof currentUser!='undefined')?currentUser:null;
+        if(eu&&eu===window._vigiaDesafioQuem){if(window._desafioFila&&window._desafioFila.length&&!window._desafioMostrando&&!(typeof gameActive!='undefined'&&gameActive))exibirDesafio();return;}
+        var _bSair=document.getElementById('desafio-banner');if(_bSair)_bSair.style.display='none';
+        window._desafioFila=[];window._desafioMostrando=false;window._desafioMostrandoId=null;window._desafiosVistos={};
+        if(window._vigiaDesafioOff){try{window._vigiaDesafioOff();}catch(e){}window._vigiaDesafioOff=null;}
+        window._vigiaDesafioQuem=eu;
+        if(!eu)return;
+        window._desafiosVistos=window._desafiosVistos||{};
+        window._desafioFila=window._desafioFila||[];
+        window._vigiaDesafioOff=db.collection('salas').where('desafioParaLower','==',eu.toLowerCase()).onSnapshot(function(snap){
+          var _vivos={};snap.forEach(function(d){var _dt=d.data();if(_dt.status==='esperando'&&!_dt.desafioRecusado&&(!_dt.desafioExpiraEm||_dt.desafioExpiraEm>Date.now()))_vivos[d.id]=true;});
+          window._desafioFila=(window._desafioFila||[]).filter(function(it){return _vivos[it.id];});
+          if(window._desafioMostrandoId&&!_vivos[window._desafioMostrandoId]){var _b=document.getElementById('desafio-banner');if(_b)_b.style.display='none';window._desafioMostrando=false;window._desafioMostrandoId=null;exibirDesafio();}
+          snap.forEach(function(d){var dt=d.data();if(dt.status!=='esperando'||dt.desafioRecusado||dt.jogador1===eu)return;if(Date.now()-(dt.lastSeen1||0)>120000||(dt.desafioExpiraEm&&dt.desafioExpiraEm<=Date.now()))return;if(window._desafiosVistos[d.id])return;window._desafiosVistos[d.id]=true;if(typeof gameActive!='undefined'&&gameActive){recusarDesafioSeguro(d.id,'em_partida');return;}var _item={id:d.id,quem:dt.jogador1,expiraEm:dt.desafioExpiraEm||0,rodadas:dt.rodadas||1,tempo:dt.tempo||30,chegouEm:Date.now()};var _uidQ=uidDoJogador(dt.jogador1),_meuQ=meuUidAmigos();function _mostrar(){window._desafioFila.push(_item);window._desafioFila.sort(function(a,b){return (a.chegouEm||0)-(b.chegouEm||0);});exibirDesafio();}if(_uidQ&&_meuQ){db.collection('amizades').doc(amizadeId(_meuQ,_uidQ)).get().then(function(_ad){if(_ad.exists&&(_ad.data()||{}).status==='bloqueada'){recusarDesafioSeguro(d.id,'bloqueado');return;}_mostrar();}).catch(function(){_mostrar();});}else _mostrar();});
+        },function(){window._vigiaDesafioOff=null;window._vigiaDesafioQuem=null;});
+      },4000);
+    }
+    vigiaDesafios();
+    function vigiaAmigos(){
+      if(window._vigiaAmigosTimer)return;
+      window._vigiaAmigosTimer=setInterval(function(){
+        var uid=meuUidAmigos();
+        if(uid&&uid===window._vigiaAmigosQuem)return;
+        if(window._vigiaAmigosOff){try{window._vigiaAmigosOff();}catch(e){}window._vigiaAmigosOff=null;}
+        window._vigiaAmigosQuem=uid;window._pedidosAmigosVistos={};
+        var badge=document.getElementById('amigos-badge');if(badge)badge.style.display='none';
+        if(!uid)return;
+        var primeira=true;
+        window._vigiaAmigosOff=db.collection('amizades').where('membros','array-contains',uid).onSnapshot(function(snap){
+          var pendentes=[];
+          snap.forEach(function(d){var a=d.data()||{};if(a.status==='pendente'&&a.para===uid)pendentes.push({id:d.id,deNome:a.deNome});});
+          var b=document.getElementById('amigos-badge');
+          if(b){b.textContent=pendentes.length>9?'9+':String(pendentes.length);b.style.display=pendentes.length?'inline-block':'none';}
+          pendentes.forEach(function(p){
+            if(window._pedidosAmigosVistos[p.id])return;
+            window._pedidosAmigosVistos[p.id]=true;
+            if(!primeira)avisoDesafio('📩 '+(p.deNome||'Um jogador')+' te enviou um pedido de amizade.');
+          });
+          primeira=false;
+          var ov=document.getElementById('amigos-overlay');
+          if(ov&&ov.classList.contains('show'))renderAmigos();
+        },function(){window._vigiaAmigosOff=null;window._vigiaAmigosQuem=null;});
+      },4000);
+    }
+    vigiaAmigos();
+    function graficoEloHtml(o){
+      var hist=Array.isArray(o.history)?o.history.slice(0,20):[];
+      if(hist.length<2)return '<div style="color:#b8a99a;font-size:12px;padding:6px 0">Jogue mais partidas online pra ver a linha do ELO.</div>';
+      var atual=numSeguro(o.rankPoints),valores=[atual],resultados=[];
+      for(var i=0;i<hist.length;i++){var p=numSeguro(hist[i]&&hist[i].points);resultados.push(hist[i]&&hist[i].result);valores.push(Math.max(0,valores[valores.length-1]-p));}
+      valores.reverse();resultados.reverse();
+      var min=Math.min.apply(null,valores),max=Math.max.apply(null,valores);
+      if(max-min<10){max+=5;min=Math.max(0,min-5);}
+      var W=300,H=90,pts=valores.map(function(v,i){var x=8+i*(W-16)/(valores.length-1);var y=8+(max-v)/(max-min)*(H-16);return [x,y];});
+      var linha=pts.map(function(p){return p[0].toFixed(1)+','+p[1].toFixed(1);}).join(' ');
+      var bolas=pts.slice(1).map(function(p,i){return '<circle cx="'+p[0].toFixed(1)+'" cy="'+p[1].toFixed(1)+'" r="3.5" fill="'+(resultados[i]==='Vitória'?'#4caf50':'#e53935')+'"/>';}).join('');
+      return '<svg viewBox="0 0 '+W+' '+H+'" style="width:100%;background:#241a12;border-radius:10px;margin-top:6px"><polyline points="'+linha+'" fill="none" stroke="#ffd700" stroke-width="2.5" stroke-linejoin="round"/>'+bolas+'</svg><div style="display:flex;justify-content:space-between;color:#b8a99a;font-size:11px;margin-top:2px"><span>'+Math.round(valores[0])+' ELO</span><span>últimas '+hist.length+' partidas</span><span>'+Math.round(atual)+' ELO</span></div>';
+    }
+    function dadosExtrasPerfil(o){var ms=Math.max(numSeguro(o.maxStreak),numSeguro(o.streak)),mr=Math.max(numSeguro(o.maxRankPoints),numSeguro(o.rankPoints));return[{label:'Patente máxima',value:typeof getRank=='function'?getRank(mr):''},{label:'Maior sequência',value:ms+' vitória'+(ms===1?'':'s')},{label:'🎖️ Conquista da Arena',value:o.conquistaEquipada||'Nenhuma equipada'},{label:'🏆 Troféus da Arena',trofeus:o},{label:'📈 Evolução do ELO',grafico:o},{label:'Últimas partidas (antiga → recente)',value:ultimasBolinhas(o)}];}
+    function ultimasBolinhas(o){var h=(o&&Array.isArray(o.history))?o.history.filter(function(x){return x&&typeof x==='object';}):[];var ult=h.slice(0,5).reverse();if(!ult.length)return '—';return ult.map(function(x){return x.result==='Vitória'?'🟢':'🔴';}).join('');}
+    function openInspectRanking(nome){var geracao=window._inspectGeracao=(window._inspectGeracao||0)+1;var content=document.getElementById('inspect-content');function render(arr,comDesafio){if(geracao!==window._inspectGeracao)return;content.innerHTML='';content.scrollTop=0;for(var i=0;i<arr.length;i++){var it=document.createElement('div');it.className='inspect-item';var lb=document.createElement('span');lb.className='label';lb.textContent=arr[i].label;it.appendChild(lb);if(arr[i].grafico){it.style.flexDirection='column';it.style.alignItems='stretch';var gw=document.createElement('div');gw.innerHTML=graficoEloHtml(arr[i].grafico);it.appendChild(gw);}else if(arr[i].trofeus){var tw=document.createElement('span');tw.className='value';var ta=Array.isArray(arr[i].trofeus.trofeusArena)?arr[i].trofeus.trofeusArena:[];if(!ta.length)tw.textContent='Nenhum ainda';ta.forEach(function(temp){var tb=document.createElement('button');tb.textContent='🏆';tb.style.cssText='background:rgba(255,215,0,0.12);border:2px solid #ffd700;border-radius:10px;padding:2px 8px;font-size:20px;cursor:pointer;margin-left:6px';tb.onclick=function(){window.avisoJogo('🏆 Campeão da Arena — Temporada '+temp);};tw.appendChild(tb);});it.appendChild(tw);}else{var vl=document.createElement('span');vl.className='value';vl.textContent=arr[i].value;it.appendChild(vl);}content.appendChild(it);}if(typeof currentUser!='undefined'&&currentUser&&nome.toLowerCase()===currentUser.toLowerCase()){var listaC=window._rankingJogadores||[];var eloC=0,posC=1;for(var ci=0;ci<listaC.length;ci++){if(listaC[ci].n.toLowerCase()===currentUser.toLowerCase())eloC=listaC[ci].e;}posC=posicaoUnica(listaC,currentUser);var bs=document.createElement('button');bs.className='ranking-compartilhar';bs.textContent='📤 Compartilhar minha posição';bs.onclick=function(){compartilharPosicao(posC,eloC);};content.appendChild(bs);}if(comDesafio&&nome.toLowerCase()!==(currentUser||'').toLowerCase()){var bt=document.createElement('button');bt.textContent='⚔️ Desafiar '+nome;bt.style.cssText='width:100%;margin-top:14px;background:#ffd700;border:none;color:#1a1410;border-radius:12px;padding:12px;font-weight:bold;font-size:15px;cursor:pointer;';bt.onclick=function(){desafiarJogador(nome);};content.appendChild(bt);botaoAmizade(nome,content);botaoBloquear(nome,content);}}function comparacao(o){if(typeof currentUser=='undefined'||nome.toLowerCase()===(currentUser||'').toLowerCase()||typeof getStats!='function')return[];var s=getStats();function linha(lb,meu,dele){var m=meu>dele?' ✅':(meu<dele?' ❌':' 🤝');var fm=function(v){return lb==='ELO'?numSeguro(v).toFixed(1):v;};return{label:lb,value:fm(meu)+' × '+fm(dele)+m};}var apMeu=s.games?Math.round(s.wins/s.games*100):0;var apDele=o.games?Math.round((o.wins||0)/o.games*100):0;return[{label:'⚔️ Você × '+nome,value:''},linha('ELO',s.rankPoints||0,o.rankPoints||0),linha('Vitórias',s.wins||0,o.wins||0),linha('Aproveitamento %',apMeu,apDele),linha('Nível',s.level||1,o.level||1),linha('Sequência atual',s.streak||0,o.streak||0)];}function infoPosicao(o){if(typeof currentUser=='undefined'||!currentUser||nome.toLowerCase()!==currentUser.toLowerCase())return[];var lista=window._rankingJogadores||[];var elo=numSeguro(o.rankPoints);var pos=posicaoUnica(lista,nome);var ordenada=lista.slice().sort(function(a,b){return (b.e-a.e)||(b.v-a.v)||a.n.localeCompare(b.n);});var acima=pos>1&&ordenada[pos-2]?ordenada[pos-2].e:null;var patObj=typeof obterPatente=='function'?obterPatente(elo):null;var proxTier=null;if(typeof PATENTES!='undefined'&&patObj){for(var pi=0;pi<PATENTES.length-1;pi++){if(PATENTES[pi].nome===patObj.nome){proxTier=PATENTES[pi+1].nome;break;}}}var prog=typeof obterProgresso=='function'?Math.round(obterProgresso(elo)):0;var linhas=[{label:'Posição',value:pos+'º de '+Math.max(lista.length,1)}];linhas.push({label:'Próximo colocado',value:acima===null?'👑 Você está no topo!':'Faltam '+Math.ceil(acima-elo+1)+' ELO pra passar o '+(pos-1)+'º'});if(lista.length>1&&pos<=Math.ceil(lista.length/2))linhas.push({label:'Percentil',value:'📊 Entre os '+Math.ceil(pos/lista.length*100)+'% melhores'});linhas.push({label:'Progresso da patente',value:proxTier?patObj.nome+' → '+proxTier+' • '+prog+'%':'👑 Patente máxima'});return linhas;}function dados(o){return[{label:'Nome',value:nome},{label:'Status',value:(function(){if(typeof currentUser!='undefined'&&currentUser&&nome.toLowerCase()===currentUser.toLowerCase())return '🟢 Online';var j=(window._rankingJogadores||[]).filter(function(p){return p.n.toLowerCase()===nome.toLowerCase();});return j.length&&rankingOnline(j[0])?'🟢 Online':'⚪ Offline';})()},{label:'Título',value:o.equippedTitle||'Recruta'}, {label:'Patente',value:typeof getRank=='function'?getRank(numSeguro(o.rankPoints)):''},{label:'Nível',value:numSeguro(o.level)||1},{label:'Partidas',value:numSeguro(o.games)},{label:'Vitórias',value:numSeguro(o.wins)},{label:'Derrotas',value:numSeguro(o.losses)},{label:'Taxa de vitórias',value:(numSeguro(o.games)>0?Math.min(100,(numSeguro(o.wins)/numSeguro(o.games))*100).toFixed(1)+'%':'0%')},{label:'Pontos (ELO)',value:numSeguro(o.rankPoints).toFixed(1)}].concat(dadosExtrasPerfil(o)).concat(infoPosicao(o)).concat(comparacao(o));}content.innerHTML='';document.getElementById('inspect-card').classList.remove('rotated');document.getElementById('inspect-overlay').classList.add('show');if(typeof currentUser!='undefined'&&currentUser&&nome.toLowerCase()===currentUser.toLowerCase()){render(dados(getStats()));return;}var _cache=(window._perfilCache||{})[nome.toLowerCase()];if(_cache&&Date.now()-_cache.em<30000){render(dados(_cache.stats),true);return;}render([{label:'Nome',value:nome},{label:'Status',value:'⏳ Carregando...'}]);(function(){var _jog=(window._rankingJogadores||[]).filter(function(p){return p.n.toLowerCase()===nome.toLowerCase();});if(_jog.length&&_jog[0].uid)return db.collection('users').doc(_jog[0].uid).get();return db.collection('usernames').doc(nome.toLowerCase()).get().then(function(nickDoc){if(!nickDoc.exists){render([{label:'Nome',value:nome},{label:'Status',value:'❌ Usuário não encontrado'}]);return null;}var _nd=nickDoc.data()||{};return db.collection('users').doc(_nd.uid||_nd.userId).get();});})().then(function(userDoc){if(!userDoc)return;if(!userDoc.exists){render([{label:'Nome',value:nome},{label:'Status',value:'❌ Dados não encontrados'}]);return;}var _statsPerfil=(userDoc.data().stats)||{};window._perfilCache=window._perfilCache||{};window._perfilCache[nome.toLowerCase()]={em:Date.now(),stats:_statsPerfil};render(dados(_statsPerfil),true);}).catch(function(){render([{label:'Nome',value:nome},{label:'Status',value:'❌ Erro ao carregar'}]);});}
+    function animarSkinsPodio(){if(window.rankingPodioAnim)cancelAnimationFrame(window.rankingPodioAnim);var _c0=document.getElementById('ranking-podio');var _temEfeito=false;if(_c0&&typeof SKINS!='undefined'){var _cs=_c0.querySelectorAll('.ranking-skin-canvas');for(var _i=0;_i<_cs.length&&!_temEfeito;_i++){for(var _k=0;_k<SKINS.length;_k++){if(SKINS[_k].id===_cs[_i].getAttribute('data-skin')&&SKINS[_k].efeito)_temEfeito=true;}}}if(!_temEfeito){window.rankingPodioAnim=null;return;}function passo(){var ov=document.getElementById('ranking-overlay');var c=document.getElementById('ranking-podio');if(!ov||!ov.classList.contains('show')||!c||c.style.display=='none'){window.rankingPodioAnim=null;return;}pintarSkinsRanking(c);window.rankingPodioAnim=requestAnimationFrame(passo);}window.rankingPodioAnim=requestAnimationFrame(passo);}
+    function renderRankingPodio(r){var c=document.getElementById('ranking-podio');if(!c)return;if((window.rankingBusca||'').trim()||window.rankingFiltroPatente||!r.length){c.style.display='none';return;}var ordem=window.rankingOrdem||'elo';function valor(p){return ordem=='vitorias'?p.v+'V':ordem=='sequencia'?'🔥'+p.st:ordem=='aproveitamento'?Math.round(p.pc*100)+'%':ordem=='semana'?p.sem+'V na semana':p.e+' ELO';}function bloco(p,cls,medalha){if(!p)return '<div class="podio-col '+cls+'"></div>';var eu=typeof currentUser!='undefined'&&currentUser&&p.n.toLowerCase()===currentUser.toLowerCase();return '<div class="podio-col '+cls+'" data-nome="'+escHtml(p.n)+'">'+(cls=='podio-1'?'<div class="podio-coroa">👑</div>':'')+'<div class="podio-medalha">'+medalha+'</div>'+rankingAvatarHtml(p.n,p.sk,'podio-avatar'+(eu?' podio-eu':''))+'<div class="podio-nome"><span class="ranking-online-dot'+(rankingOnline(p)?'':' ranking-offline-dot')+'"></span>'+escHtml(p.n)+(eu?' (você)':'')+(p.st>=3?' <span class="ranking-streak">🔥'+p.st+'</span>':'')+'</div><div class="podio-valor">'+valor(p)+'</div><div class="podio-bloco">'+p.pos+'º</div></div>';}c.innerHTML='<div class="podio">'+bloco(r[1],'podio-2','🥈')+bloco(r[0],'podio-1','🥇')+bloco(r[2],'podio-3','🥉')+'</div>';c.style.display='block';pintarSkinsRanking(c);animarSkinsPodio();}
+    function renderRankingEu(){var c=document.getElementById('ranking-eu-card');if(!c)return;if(typeof currentUser=='undefined'||!currentUser){c.style.display='none';return;}var s=typeof getStats=='function'?getStats():{};var lista=window._rankingJogadores||[];var meu=null;for(var mi=0;mi<lista.length;mi++){if(lista[mi].n.toLowerCase()===currentUser.toLowerCase()){meu=lista[mi];break;}}if(meu)s={rankPoints:meu.e,wins:meu.v,games:meu.j,level:meu.nv,streak:meu.st,equippedSkin:meu.sk,equippedTitle:meu.tt};var elo=numSeguro(s.rankPoints);var pos=posicaoUnica(lista,currentUser);var posAnt=window.rankingPosAnterior;window._rankingMinhaPos=pos;if(!window._rankingAvisoPos&&posAnt&&posAnt!==pos&&typeof avisoDesafio=='function'){window._rankingAvisoPos=true;avisoDesafio(pos<posAnt?'🎉 Você subiu '+(posAnt-pos)+(posAnt-pos===1?' posição':' posições')+'! Agora está em '+pos+'º.':'Você desceu '+(pos-posAnt)+(pos-posAnt===1?' posição':' posições')+'. Agora está em '+pos+'º.');}var patObj=typeof obterPatente=='function'?obterPatente(elo):null;var pat=patObj?patObj.nomeCompleto:'';var patClasse=patObj?' pat-'+patObj.nome.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f-]/g,''):'';c.innerHTML='<div class="ranking-row" data-nome="'+escHtml(currentUser)+'"><span class="ranking-pos">'+(pos===1?'🥇':pos===2?'🥈':pos===3?'🥉':pos+'º')+'</span>'+rankingAvatarHtml(currentUser,s.equippedSkin||'classic','ranking-avatar')+'<span class="ranking-info"><span class="ranking-nome"><span class="ranking-online-dot"></span>'+escHtml(currentUser)+' (você)'+((s.streak||0)>=3?' <span class="ranking-streak">🔥'+s.streak+'</span>':'')+'</span><span class="ranking-sub"><span class="ranking-titulo">'+escHtml(s.equippedTitle||'Recruta')+'</span> • '+(pat?'<span class="ranking-patente'+patClasse+'">'+pat+'</span> • ':'')+(s.wins||0)+'V/'+(s.games||0)+' • '+(s.games?Math.round((s.wins||0)/s.games*100):0)+'% • Nv '+(s.level||1)+'</span></span><span class="ranking-elo">'+elo+'<span class="ranking-elo-label">ELO</span></span></div>';c.style.display='block';pintarSkinsRanking(c);}
 
     document.getElementById('title-search').addEventListener('input', function() {
       titleSearchQuery = this.value.trim().toLowerCase();
@@ -1403,7 +1942,7 @@ function getAccounts() {
       var stats = getUserStats(currentUser);
       var skin = SKINS.find(function(s) { return s.id === skinId; });
       if (!skin || (stats.ownedSkins || []).indexOf(skinId) !== -1) return;
-      if ((stats.points || 0) < skin.preco) { alert('Pontos insuficientes!'); return; }
+      if ((stats.points || 0) < skin.preco) { window.avisoJogo('Pontos insuficientes!'); return; }
       stats.points -= skin.preco;
       if (!stats.ownedSkins) stats.ownedSkins = ['classic'];
       stats.ownedSkins.push(skinId);
@@ -1441,8 +1980,10 @@ function getAccounts() {
     // INSPECT OVERLAY
     // ============================================================
     function openInspect(playerIndex, viewer) {
+      window._inspectGeracao = (window._inspectGeracao || 0) + 1;
       var content = document.getElementById('inspect-content');
       content.innerHTML = '';
+      content.scrollTop = 0;
       var stats = getStats();
       var name = playerIndex === 0 ? G.p1Name : G.p2Name;
       var data = [];
@@ -1452,7 +1993,7 @@ function getAccounts() {
       // ============================================================
       if (typeof isOnlineMode !== 'undefined' && isOnlineMode) {
         var _souP1 = (G.meuIndice === 0);
-        var _clicouEmMim = (playerIndex === G.meuIndice);
+        var _clicouEmMim = (playerIndex === G.meuIndice || name === currentUser);
 
         if (_clicouEmMim) {
           data = [
@@ -1492,7 +2033,7 @@ function getAccounts() {
             }
             return db.collection('users').doc(nickDoc.data().uid).get();
           }).then(function(userDoc) {
-            if (!userDoc || !userDoc.exists) return;
+            if (!userDoc || !userDoc.exists) { _renderAsync([{ label: 'Nome', value: name }, { label: 'Status', value: '❌ Dados não encontrados' }]); return; }
             var o = (userDoc.data().stats) || {};
             _renderAsync([
               { label: 'Nome', value: name },
@@ -1598,6 +2139,7 @@ function getAccounts() {
     }
 
     function closeInspect() {
+      window._inspectGeracao = (window._inspectGeracao || 0) + 1;
       document.getElementById('inspect-overlay').classList.remove('show');
       document.getElementById('inspect-card').classList.remove('rotated');
     }
@@ -1645,6 +2187,19 @@ function getAccounts() {
     // ============================================================
     
     async function logoutUser() {
+      // SAIR LIBERA NA HORA: apaga a sessao no Firestore antes de
+      // deslogar, para outro dispositivo poder entrar imediatamente.
+      // Tem que ser antes do signOut: as regras so deixam o dono
+      // apagar a propria sessao enquanto autenticado. Primeiro
+      // trava os heartbeats, senao um deles recria a sessao entre
+      // o apagar e o sair.
+      var _uidSair = window.currentUserId || (firebase.auth().currentUser && firebase.auth().currentUser.uid);
+      currentUser = null;
+      window.currentUserId = null;
+      try { if (typeof sessionUpdateInterval !== 'undefined' && sessionUpdateInterval) clearInterval(sessionUpdateInterval); } catch (eInt) {}
+      try {
+        if (_uidSair) await db.collection('sessions').doc(_uidSair).delete();
+      } catch (eSair) {}
       try {
         if (firebase.auth().currentUser) {
           await firebase.auth().signOut();
@@ -1674,9 +2229,9 @@ function getAccounts() {
       } catch (eProf) {}
 
       var stats = getUserStats(currentUser);
-      if (!stats) { alert("Erro: sem estatísticas"); return; }
+      if (!stats) { window.avisoJogo("Erro: sem estatísticas"); return; }
       var list = document.getElementById('profile-list');
-      if (!list) { alert("Elemento profile-list não encontrado"); return; }
+      if (!list) { window.avisoJogo("Elemento profile-list não encontrado"); return; }
       list.innerHTML = '';
 
       var avgWalls = stats.games > 0 ? (stats.totalWalls / stats.games) : 0;
@@ -1726,6 +2281,22 @@ function getAccounts() {
         list.appendChild(item);
       }
 
+      (function(){
+        var item=document.createElement('div');item.className='profile-item';
+        var ta=Array.isArray(stats.trofeusArena)?stats.trofeusArena:[];
+        var cq=document.createElement('div');cq.className='profile-item';
+        cq.innerHTML='<span class="stat-label"><span class="info-icon">i</span>🎖️ Conquista da Arena</span><span class="stat-value">'+(stats.conquistaEquipada||'Nenhuma equipada')+'</span><div class="stat-desc">Equipar uma conquista da Arena troca teu título por ela.</div>';
+        list.appendChild(cq);
+        item.innerHTML='<span class="stat-label"><span class="info-icon">i</span>🏆 Troféus da Arena</span><span class="stat-value" id="perfil-trofeus-arena">'+(ta.length?'':'Nenhum ainda')+'</span><div class="stat-desc">Um troféu por temporada vencida na Arena. Toca num troféu pra ver a temporada.</div>';
+        list.appendChild(item);
+        var caixa=item.querySelector('#perfil-trofeus-arena');
+        ta.forEach(function(temp){
+          var tb=document.createElement('button');tb.textContent='🏆';
+          tb.style.cssText='background:rgba(255,215,0,0.12);border:2px solid #ffd700;border-radius:10px;padding:2px 8px;font-size:20px;cursor:pointer;margin-left:6px';
+          tb.onclick=function(e){e.stopPropagation();window.avisoJogo('🏆 Campeão da Arena — Temporada '+temp);};
+          caixa.appendChild(tb);
+        });
+      })();
       renderMedalsInProfile(list, stats);
       document.getElementById('profile-overlay').classList.add('show');
     }
@@ -1806,8 +2377,6 @@ function getAccounts() {
     var salaAtual = null;
     var salaUnsubscribe = null;
     var isOnlineMode = false;
-    var filaUnsubscribe = null;
-    var jogadorNaFila = false;
     var listaSalasUnsubscribe = null;
 
     function euSouJogadorDaVez() {
@@ -1816,12 +2385,69 @@ function getAccounts() {
       return G.turn === G.meuIndice;
     }
 
+    // RECONEXAO: a partida online em andamento fica guardada
+    // neste aparelho, uma por conta. F5, fechar e reabrir ou
+    // o navegador matar a aba nao abandona mais o jogo: ao
+    // logar, se a sala ainda estiver em_andamento comigo
+    // dentro, o jogo oferece voltar pra partida.
+    function salvarPartidaOnline(sala, nome, indice) {
+      try { localStorage.setItem('quoridor_partida_online_' + String(nome).toLowerCase(), JSON.stringify({ sala: sala, nome: nome, indice: indice, em: Date.now() })); } catch (e) {}
+    }
+    function limparPartidaSalva(nome) {
+      var _n = nome || (typeof currentUser !== 'undefined' ? currentUser : null);
+      if (!_n) return;
+      try { localStorage.removeItem('quoridor_partida_online_' + String(_n).toLowerCase()); } catch (e) {}
+    }
+    function tentarVoltarPartida(nome) {
+      if (!nome || window._voltandoPartida) return;
+      if (salaAtual || (typeof gameActive !== 'undefined' && gameActive)) return;
+      var salvo = null;
+      try { salvo = JSON.parse(localStorage.getItem('quoridor_partida_online_' + String(nome).toLowerCase()) || 'null'); } catch (e) {}
+      if (!salvo || !salvo.sala) return;
+      // Partida guardada ha mais de 5 minutos ja morreu
+      // (W.O. de 30s do outro lado): apaga em silencio.
+      if (!salvo.em || Date.now() - salvo.em > 300000) { limparPartidaSalva(nome); return; }
+      window._voltandoPartida = true;
+      db.collection('salas').doc(salvo.sala).get().then(function(doc) {
+        window._voltandoPartida = false;
+        if (!doc.exists) { limparPartidaSalva(nome); return; }
+        var d = doc.data() || {};
+        var souP1 = d.jogador1 === nome;
+        var souP2 = d.jogador2 === nome;
+        // Sala finalizada, apagada ou sem mim dentro: nao
+        // ressuscita nada, so apaga o guardado em silencio.
+        if (d.status !== 'em_andamento' || (!souP1 && !souP2)) { limparPartidaSalva(nome); return; }
+        if (salaAtual || (typeof gameActive !== 'undefined' && gameActive)) return;
+        var oponente = souP1 ? d.jogador2 : d.jogador1;
+        var voltar = function() {
+          db.collection('salas').doc(salvo.sala).get().then(function(doc2) {
+            if (!doc2.exists) { limparPartidaSalva(nome); return; }
+            var d2 = doc2.data() || {};
+            if (d2.status !== 'em_andamento' || (d2.jogador1 !== nome && d2.jogador2 !== nome)) { limparPartidaSalva(nome); return; }
+            // Sinal de vida na hora: sem isso o vigia W.O. do
+            // oponente podia finalizar a sala antes do meu
+            // primeiro heartbeat (10s).
+            var upd = {};
+            upd[d2.jogador1 === nome ? 'lastSeen1' : 'lastSeen2'] = Date.now();
+            db.collection('salas').doc(salvo.sala).update(upd).catch(function(){});
+            iniciarJogoOnline(salvo.sala, nome, d2);
+          }).catch(function(){});
+        };
+        if (typeof window.confirmarAcaoJogo === 'function') {
+          window.confirmarAcaoJogo('Voltar pra partida?', 'Sua partida contra ' + oponente + ' ainda está em andamento. Voltar agora?', 'Voltar', voltar);
+          var _btnCancel = document.getElementById('amigos-confirmar-cancelar');
+          if (_btnCancel) _btnCancel.onclick = function() { document.getElementById('amigos-confirmar-overlay').classList.remove('show'); limparPartidaSalva(nome); };
+        } else {
+          voltar();
+        }
+      }).catch(function() { window._voltandoPartida = false; });
+    }
+
     function limparOnline() {
+      limparPartidaSalva();
       if (window._hbInterval) { clearInterval(window._hbInterval); window._hbInterval = null; }
       if (salaUnsubscribe) { try { salaUnsubscribe(); } catch(e) {} salaUnsubscribe = null; }
-      if (filaUnsubscribe) { try { filaUnsubscribe(); } catch(e) {} filaUnsubscribe = null; }
       if (listaSalasUnsubscribe) { try { listaSalasUnsubscribe(); } catch(e) {} listaSalasUnsubscribe = null; }
-      jogadorNaFila = false;
       isOnlineMode = false;
       salaAtual = null;
       if (G) { G.online = false; G.salald = null; }
@@ -1853,6 +2479,30 @@ function getAccounts() {
 
     function aplicarEstadoSala(data) {
       if (!data) return;
+      // TRAVA: estado invalido vindo da sala e saneado antes
+      // de tocar no tabuleiro.
+      if (Array.isArray(data.posicoes)) data.posicoes = data.posicoes.map(function(p) {
+        var r = (p && typeof p.r === 'number') ? p.r : (Array.isArray(p) ? p[0] : 8);
+        var c = (p && typeof p.c === 'number') ? p.c : (Array.isArray(p) ? p[1] : 4);
+        return { r: Math.max(0, Math.min(8, Math.round(r) || 0)), c: Math.max(0, Math.min(8, Math.round(c) || 0)) };
+      });
+      ['paredesH','paredesV'].forEach(function(campo) {
+        if (!Array.isArray(data[campo])) { data[campo] = []; return; }
+        var vistas = {};
+        data[campo] = data[campo].filter(function(w) {
+          var r = (w && typeof w.r === 'number') ? w.r : (Array.isArray(w) ? w[0] : -1);
+          var c = (w && typeof w.c === 'number') ? w.c : (Array.isArray(w) ? w[1] : -1);
+          if (r < 0 || r > 7 || c < 0 || c > 7) return false;
+          var chave = r + ',' + c;
+          if (vistas[chave]) return false;
+          vistas[chave] = true;
+          return true;
+        }).slice(0, 20);
+      });
+      if (data.turno !== 0 && data.turno !== 1) data.turno = 0;
+      if (Array.isArray(data.placar)) data.placar = data.placar.map(function(v) { return Math.max(0, Math.min(99, Math.round(Number(v) || 0))); });
+      if (Array.isArray(data.paredesRestantes)) data.paredesRestantes = data.paredesRestantes.map(function(v) { return Math.max(0, Math.min(10, Math.round(Number(v) || 0))); });
+      if (typeof data.versao === 'number') window._versaoSala = data.versao;
       G.p1Name = data.jogador1 || G.p1Name;
       G.p2Name = data.jogador2 || G.p2Name || 'Aguardando...';
       if (data.posicoes && data.posicoes.length === 2) {
@@ -1866,7 +2516,38 @@ function getAccounts() {
       var pw = paredesFirestoreParaLocal(data.paredesH, data.paredesV);
       G.pH = pw.pH; G.pV = pw.pV; G.wallOwnerH = pw.owH; G.wallOwnerV = pw.owV;
       G.walls = data.paredesRestantes ? data.paredesRestantes.slice() : [10,10];
+      // PAREDE PENDENTE: nos 3s de desfazer ela ainda nao foi
+      // enviada; uma atualizacao da sala nao pode apaga-la.
+      if (window._paredePendente) {
+        var _pend = window._paredePendente;
+        var _listaPend = _pend.ori === 'H' ? G.pH : G.pV;
+        var _jaTem = _listaPend.some(function(w){ return w[0] === _pend.r && w[1] === _pend.c; });
+        if (!_jaTem) {
+          _listaPend.push([_pend.r, _pend.c]);
+          if (_pend.ori === 'H') G.wallOwnerH.push(_pend.turno); else G.wallOwnerV.push(_pend.turno);
+          if (G.walls[_pend.turno] > 0) G.walls[_pend.turno]--;
+        }
+      }
+      if (data.placar && data.placar.length === 2) { scores = data.placar.slice(); if (typeof atualizarPlacar === 'function') atualizarPlacar(); }
+      // SYNC PARTIDA: a configuracao do criador e a oficial.
+      // Sem isso, um lado podia estar com 1 rodada e o outro com 3,
+      // e o lado com 3 reiniciava a partida em vez de terminar.
+      if (typeof data.rodadas === 'number' && data.rodadas >= 1) config.rounds = data.rodadas;
+      if (typeof data.tempo === 'number' && data.tempo >= 10) config.time = data.tempo;
+      if (typeof data.rodada === 'number' && data.rodada >= 1) currentRound = data.rodada;
+      if (typeof atualizarPlacar === 'function') atualizarPlacar();
       G.turn = typeof data.turno === 'number' ? data.turno : 0;
+      // TIMER SYNC: calcula o restante a partir de quando o turno comecou.
+      // Assim os dois celulares mostram o mesmo tempo, em vez de cada
+      // um contar sozinho. Sem turnoInicio (sala antiga), mantem o patch-02.
+      if (typeof data.turnoInicio === 'number' && data.turnoInicio > 0 && !G.over) {
+        var _passado = Math.floor((Date.now() - data.turnoInicio) / 1000);
+        var _restante = config.time - _passado;
+        if (_restante < 0) _restante = 0;
+        if (_restante > config.time) _restante = config.time;
+        currentTime = _restante;
+        timerTurno = G.turn;
+      }
       G.vsIA = false;
       G.online = true;
       document.getElementById('p1-nome').textContent = G.p1Name;
@@ -1877,6 +2558,13 @@ function getAccounts() {
       if (p2c) p2c.style.display = 'none';
       document.getElementById('game-screen').classList.remove('p2-active', 'modo-2p');
       document.getElementById('hud-wrapper').classList.remove('rotated');
+      // ONLINE: nao mostra os pisos do oponente. Se nao for a minha
+      // vez, limpa a selecao antes de redesenhar.
+      if (typeof isOnlineMode !== 'undefined' && isOnlineMode && !euSouJogadorDaVez()) { G.sel = null; G.moves = []; G.mode = 'move'; G.validH = []; G.validV = []; G.hoverNode = null; }
+      // SKINS ONLINE: guarda a skin de cada jogador, para os dois
+      // verem a skin do outro. Sem isso, drawPawn usava so a skin
+      // local do espectador, e so para o peao 0.
+      if (typeof data.skin1 === 'string' || typeof data.skin2 === 'string') { window.onlineSkins = [data.skin1 || 'classic', data.skin2 || 'classic']; }
       if (typeof updateWallIndicators === 'function') updateWallIndicators();
       if (typeof syncBtn === 'function') syncBtn();
       if (typeof draw === 'function') draw();
@@ -1887,14 +2575,37 @@ function getAccounts() {
       }
     }
 
-    function criarSala(nomeJogador, senha) {
+    function hashSenhaSala(senha, sal) {
+      var str = String(sal || '') + '|' + String(senha || '');
+      var h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+      for (var rodada = 0; rodada < 4; rodada++) {
+        for (var i = 0; i < str.length; i++) {
+          var ch = str.charCodeAt(i);
+          h1 = Math.imul(h1 ^ ch, 2654435761);
+          h2 = Math.imul(h2 ^ ch, 1597334677);
+        }
+        h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+        h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+        str = (h2 >>> 0).toString(16) + (h1 >>> 0).toString(16) + str;
+      }
+      return (h2 >>> 0).toString(16).padStart(8, '0') + (h1 >>> 0).toString(16).padStart(8, '0');
+    }
+    function criarSala(nomeJogador, senha, nomeSala, desafioPara) {
       var salaRef = db.collection('salas').doc();
       var salald = salaRef.id;
       var dados = {
         jogador1: nomeJogador,
+        uid1: (typeof firebase !== 'undefined' && firebase.auth && firebase.auth().currentUser) ? firebase.auth().currentUser.uid : '',
+        uid2: '',
+        nomeSala: nomeSala || nomeJogador,
         jogador2: '',
         status: 'esperando',
         turno: 0,
+        turnoInicio: Date.now(),
+        rodadas: config.rounds,
+        tempo: config.time,
+        skin1: (typeof getStats === 'function' ? getStats().equippedSkin : 'classic') || 'classic',
+        skin2: 'classic',
         posicoes: [{r:8,c:4},{r:0,c:4}],
         paredesH: [],
         paredesV: [],
@@ -1903,10 +2614,15 @@ function getAccounts() {
         timestamp: firebase.firestore.FieldValue.serverTimestamp(),
           lastSeen1: Date.now(),
           lastSeen2: 0,
-        senha: senha || ''
+        senha: '',
+        senhaHash: senha ? hashSenhaSala(senha, salald) : '',
+        desafioPara: desafioPara || '',
+        desafioParaLower: desafioPara ? desafioPara.toLowerCase() : '',
+        desafioExpiraEm: desafioPara ? Date.now() + 60000 : 0
       };
       salaRef.set(dados).then(function() {
-        document.getElementById('sala-status').innerHTML = 'Sala criada! Aguardando oponente...<br><small>ID: ' + salald + '</small>';
+        if (desafioPara) { avisoDesafio('⚔️ Desafio enviado pra ' + desafioPara + '. Aguardando resposta...'); window._desafioPendenteId = salald; window._desafioPendenteAlvo = desafioPara; window._desafiando = false; clearTimeout(window._desafioExpiraTimer); window._desafioExpiraTimer = setTimeout(function() { if (window._desafioPendenteId === salald) { cancelarDesafioPendente(false); avisoDesafio('O jogador não respondeu ao desafio.'); } }, 60000); }
+        document.getElementById('sala-status').innerHTML = desafioPara ? ('⚔️ Desafio enviado pra ' + desafioPara + '! Aguardando ele aceitar...') : ('Sala criada! Aguardando oponente...<br><small>ID: ' + salald + '</small>');
         isOnlineMode = true;
         salaAtual = salald;
         G.online = true;
@@ -1914,36 +2630,84 @@ function getAccounts() {
         G.p1Name = nomeJogador;
         G.meuIndice = 0;
         G.p2Name = 'Aguardando...';
+        // HEARTBEAT ENQUANTO AGUARDA: sem isso, lastSeen1 ficava
+        // parado na criacao e, se o oponente entrasse depois de
+        // 30s, o jogo dele declarava W.O. na hora.
+        if (window._hbInterval) clearInterval(window._hbInterval);
+        window._hbInterval = setInterval(function() {
+          if (!salaAtual || !isOnlineMode) return;
+          db.collection('salas').doc(salaAtual).update({ lastSeen1: Date.now() }).catch(function(){});
+        }, 10000);
         if (salaUnsubscribe) salaUnsubscribe();
         salaUnsubscribe = salaRef.onSnapshot(function(doc) {
           if (!doc.exists) return;
           var data = doc.data();
           if (data.status === 'em_andamento' && data.jogador2) {
+            window._desafioPendenteId = null; window._desafioPendenteAlvo = null;
             document.getElementById('sala-overlay').classList.remove('show');
+            document.getElementById('inspect-overlay').classList.remove('show');
+            document.getElementById('ranking-overlay').classList.remove('show');
             iniciarJogoOnline(salald, nomeJogador, data);
+          } else if (data.desafioRecusado && data.status === 'esperando') {
+            var _msgRecusa = data.desafioMotivo === 'em_partida' ? 'O jogador desafiado está em uma partida no momento.' : 'O jogador recusou o desafio.';
+            window._desafioPendenteId = null; window._desafioPendenteAlvo = null;
+            if (typeof limparOnline === 'function') limparOnline();
+            db.collection('salas').doc(salald).delete().catch(function(){});
+            avisoDesafio(_msgRecusa);
           } else if (data.status === 'esperando') {
-            document.getElementById('sala-status').textContent = 'Aguardando oponente entrar...';
+            document.getElementById('sala-status').textContent = data.desafioPara ? ('⚔️ Aguardando ' + data.desafioPara + ' aceitar o desafio...') : 'Aguardando oponente entrar...';
           }
         });
       }).catch(function(err) {
+        window._desafiando = false;
         document.getElementById('sala-status').textContent = '❌ Erro ao criar sala: ' + err.message;
+        if (desafioPara) avisoDesafio('Erro ao enviar o desafio. Tente de novo.');
       });
     }
 
     function entrarSala(salald, nomeJogador, isCriador, senhaFornecida) {
+      if (typeof gameActive !== 'undefined' && gameActive) {
+        var _stEntra = document.getElementById('sala-status');
+        if (_stEntra) _stEntra.textContent = '❌ Você já está numa partida.';
+        if (typeof avisoDesafio === 'function') avisoDesafio('Você já está numa partida.');
+        return;
+      }
+      recusarDesafiosRecebidos('em_partida', salald);
+      if (window._desafioPendenteId && window._desafioPendenteId !== salald) cancelarDesafioPendente(true);
+      else if (typeof isOnlineMode !== 'undefined' && isOnlineMode && salaAtual && salaAtual !== salald) {
+        var _salaAntiga = salaAtual;
+        var _refAntiga = db.collection('salas').doc(_salaAntiga);
+        db.runTransaction(function(tx){return tx.get(_refAntiga).then(function(d){if(d.exists&&d.data().status==='esperando')tx.delete(_refAntiga);});}).catch(function(){});
+        if (typeof limparOnline === 'function') limparOnline();
+      }
       var salaRef = db.collection('salas').doc(salald);
       salaRef.get().then(function(doc) {
         if (!doc.exists) {
           document.getElementById('sala-status').textContent = '❌ Sala não encontrada.';
+          if (typeof avisoDesafio === 'function') avisoDesafio('❌ Sala não encontrada.');
           return;
         }
         var data = doc.data();
         if (data.status === 'finalizada') {
           document.getElementById('sala-status').textContent = '❌ Sala já finalizada.';
+          if (typeof avisoDesafio === 'function') avisoDesafio('❌ Sala já finalizada.');
           return;
         }
-        if (data.senha && data.senha !== '' && !isCriador) {
-          if (senhaFornecida !== data.senha) {
+        // CRIADOR NAO ENTRA NA PROPRIA SALA: sem isso, o criador
+        // era colocado como jogador2 tambem e ia para o tabuleiro
+        // jogando contra ele mesmo.
+        if (data.jogador1 === nomeJogador) {
+          document.getElementById('sala-status').textContent = '❌ Esta sala é sua! Espere outro jogador entrar.';
+          return;
+        }
+        if (data.desafioPara && data.desafioPara.toLowerCase() !== nomeJogador.toLowerCase()) {
+          document.getElementById('sala-status').textContent = '❌ Esta sala é um desafio para outro jogador.';
+          if (typeof avisoDesafio === 'function') avisoDesafio('❌ Esta sala é um desafio para outro jogador.');
+          return;
+        }
+        if (((data.senhaHash && data.senhaHash !== '') || (data.senha && data.senha !== '')) && !isCriador) {
+          var _senhaOk = data.senhaHash ? hashSenhaSala(senhaFornecida || '', salald) === data.senhaHash : senhaFornecida === data.senha;
+          if (!_senhaOk) {
             document.getElementById('sala-status').textContent = '❌ Senha incorreta.';
             return;
           }
@@ -1955,16 +2719,28 @@ function getAccounts() {
         }
         if (data.jogador2 && data.jogador2 !== '') {
           document.getElementById('sala-status').textContent = '❌ Sala cheia.';
+          if (typeof avisoDesafio === 'function') avisoDesafio('❌ Sala cheia.');
           return;
         }
-        salaRef.update({ jogador2: nomeJogador, status: 'em_andamento', lastSeen2: Date.now() })
-          .then(function() { return salaRef.get(); })
-          .then(function(doc2) {
+        var _entrada = { jogador2: nomeJogador, uid2: (typeof firebase !== 'undefined' && firebase.auth && firebase.auth().currentUser) ? firebase.auth().currentUser.uid : '', status: 'em_andamento', lastSeen2: Date.now(), turnoInicio: Date.now(), skin2: (typeof getStats === 'function' ? getStats().equippedSkin : 'classic') || 'classic' };
+        db.runTransaction(function(tx) {
+          return tx.get(salaRef).then(function(docTx) {
+            if (!docTx.exists) throw new Error('sala_indisponivel');
+            var dTx = docTx.data();
+            if (dTx.status !== 'esperando' || dTx.desafioRecusado) throw new Error('sala_indisponivel');
+            if (dTx.jogador2 && dTx.jogador2 !== nomeJogador) throw new Error('sala_indisponivel');
+            if (dTx.desafioPara && dTx.desafioPara.toLowerCase() !== nomeJogador.toLowerCase()) throw new Error('sala_indisponivel');
+            tx.update(salaRef, _entrada);
+            return Object.assign({}, dTx, _entrada);
+          });
+        }).then(function(dataFinal) {
             document.getElementById('sala-overlay').classList.remove('show');
-            iniciarJogoOnline(salald, nomeJogador, doc2.data());
+            iniciarJogoOnline(salald, nomeJogador, dataFinal);
           })
           .catch(function(err) {
-            document.getElementById('sala-status').textContent = '❌ Erro ao entrar: ' + err.message;
+            var _msgEntra = err && err.message === 'sala_indisponivel' ? '❌ Esta sala não está mais disponível.' : '❌ Erro ao entrar: ' + err.message;
+            document.getElementById('sala-status').textContent = _msgEntra;
+            if (typeof avisoDesafio === 'function') avisoDesafio(_msgEntra);
           });
       }).catch(function(err) {
         document.getElementById('sala-status').textContent = '❌ Erro ao buscar sala: ' + err.message;
@@ -1976,10 +2752,11 @@ function getAccounts() {
       salaRef.get().then(function(doc) {
         if (!doc.exists) return;
         var data = doc.data();
-        if (data.senha && data.senha !== '') {
-          var senhaDigitada = prompt('Digite a senha da sala:');
-          if (senhaDigitada === null) return;
-          entrarSala(salald, nomeJogador, false, senhaDigitada);
+        if ((data.senhaHash && data.senhaHash !== '') || (data.senha && data.senha !== '')) {
+          window.pedirSenhaSala(function(senhaDigitada) {
+            if (senhaDigitada === null) return;
+            entrarSala(salald, nomeJogador, false, senhaDigitada);
+          });
         } else {
           entrarSala(salald, nomeJogador, false, '');
         }
@@ -1987,7 +2764,25 @@ function getAccounts() {
     }
 
     function iniciarJogoOnline(salald, nomeJogador, data) {
+      if (listaSalasUnsubscribe) { try { listaSalasUnsubscribe(); } catch(e) {} listaSalasUnsubscribe = null; }
+      if (typeof closeRanking === 'function') closeRanking();
+      if (typeof hideAllOverlays === 'function') hideAllOverlays();
       isOnlineMode = true;
+      // SINCRONIZA MEU PERFIL: garante que meu documento users/{uid}
+      // e usernames/{nome} existam no Firestore com minhas estatisticas
+      // atuais, para o oponente conseguir ler meu card. Contas antigas,
+      // criadas so com dados locais, nao tinham esse documento — por
+      // isso o card do criador nao aparecia para ninguem.
+      try {
+        var _auSync = (typeof firebase !== 'undefined' && firebase.auth) ? firebase.auth().currentUser : null;
+        if (_auSync && currentUser && window.currentUserId && _auSync.uid === window.currentUserId) { // PATCH-43: so sincroniza se o Auth for desta conta
+          var _statsSync = (typeof getStats === 'function') ? getStats() : null;
+          if (_statsSync) {
+            db.collection('users').doc(_auSync.uid).set({ username: currentUser, normalizedUsername: currentUser.toLowerCase(), stats: _statsSync, updatedAt: firebase.firestore.FieldValue.serverTimestamp() }, { merge: true }).catch(function(){});
+            db.collection('usernames').doc(currentUser.toLowerCase()).set({ username: currentUser, uid: _auSync.uid, userId: _auSync.uid }, { merge: true }).catch(function(){});
+          }
+        }
+      } catch (e) {}
       salaAtual = salald;
       G.online = true;
       G.salald = salald;
@@ -1995,12 +2790,14 @@ function getAccounts() {
       G.over = false;
       G.mode = 'move';
       G.meuIndice = (nomeJogador === data.jogador1) ? 0 : 1;
+      salvarPartidaOnline(salald, nomeJogador, G.meuIndice);
       G.sel = null;
       G.moves = [];
       gameActive = true;
       matchFinished = false;
       aplicarEstadoSala(data);
       showScreen('game-screen');
+      if (typeof updateUndoButtonVisibility === 'function') updateUndoButtonVisibility();
       requestAnimationFrame(function() {
         requestAnimationFrame(function() {
           if (typeof resize === 'function') resize();
@@ -2012,6 +2809,60 @@ function getAccounts() {
       });
         if (salaUnsubscribe) salaUnsubscribe();
         
+        // QUEDA JUSTA: oponente sem sinal ha 15s = caiu.
+        // Aviso com contador, relogio pausado, 60s pra
+        // reconectar. Nao voltou ou 3a queda: W.O.
+        window._oppCaiu = false; window._quedasOpp = 0;
+        if (window._woInterval) clearInterval(window._woInterval);
+        window._woInterval = setInterval(function() {
+          if (!salaAtual || !isOnlineMode || G.over) return;
+          var _d = window._ultimoSnapshotSala;
+          if (!_d || _d.status !== 'em_andamento') return;
+          var _ls = (nomeJogador === G.p1Name) ? _d.lastSeen2 : _d.lastSeen1;
+          var _caiuEm = (nomeJogador === G.p1Name) ? _d.desconectado2 : _d.desconectado1;
+          if (_caiuEm && _caiuEm > 0 && (!_ls || _ls < _caiuEm)) _ls = _caiuEm - 15000;
+          if (!_ls || _ls <= 0) return;
+          var _semSinal = Date.now() - _ls;
+          function _wo() {
+            G.over = true;
+            if (window._hbInterval) clearInterval(window._hbInterval);
+            if (window._woInterval) clearInterval(window._woInterval);
+            db.collection('salas').doc(salaAtual).update({ status: 'finalizada', vencedor: nomeJogador }).catch(function(){});
+            if (typeof showWinOverlay === 'function') showWinOverlay('🏆 Vitória por W.O.!<span class="sub">Oponente não reconectou</span>', nomeJogador === G.p1Name ? 0 : 1);
+          }
+          if (_semSinal > 15000 && !window._oppCaiu) {
+            window._oppCaiu = true;
+            window._quedasOpp++;
+            if (window._quedasOpp > 2) { _wo(); return; }
+            if (typeof stopTimer === 'function') stopTimer();
+            if (typeof avisoDesafio === 'function') avisoDesafio('⚠️ Oponente desconectou. Aguardando reconexão...');
+          }
+          if (window._oppCaiu && _semSinal > 15000) {
+            var _restam = 60 - Math.floor((_semSinal - 15000) / 1000);
+            if (_restam <= 0) { _wo(); return; }
+            if (typeof st === 'function') st('⚠️ Oponente desconectou — aguardando reconexão: ' + _restam + 's');
+          }
+          if (window._oppCaiu && _semSinal <= 15000) {
+            window._oppCaiu = false;
+            if (typeof avisoDesafio === 'function') avisoDesafio('✅ Oponente reconectou. Partida retomada!');
+            if (typeof startTimer === 'function') startTimer();
+          }
+        }, 1000);
+        // QUEDA IMEDIATA: fechar/atualizar avisa a sala na hora.
+        if (window._quedaHandler) { window.removeEventListener('pagehide', window._quedaHandler); }
+        window._quedaHandler = function() {
+          if (!salaAtual || !isOnlineMode || G.over) return;
+          var _updQ = {};
+          var _souP1Q = (nomeJogador === G.p1Name);
+          _updQ[_souP1Q ? 'desconectado1' : 'desconectado2'] = Date.now();
+          _updQ[_souP1Q ? 'lastSeen1' : 'lastSeen2'] = 0;
+          db.collection('salas').doc(salaAtual).update(_updQ).catch(function(){});
+        };
+        window.addEventListener('pagehide', window._quedaHandler);
+        var _updVolta = {};
+        _updVolta[(nomeJogador === G.p1Name) ? 'lastSeen1' : 'lastSeen2'] = Date.now();
+        _updVolta[(nomeJogador === G.p1Name) ? 'desconectado1' : 'desconectado2'] = 0;
+        db.collection('salas').doc(salald).update(_updVolta).catch(function(){});
         // HEARTBEAT: atualiza lastSeen a cada 10s
         var _souP1 = (nomeJogador === G.p1Name);
         if (window._hbInterval) clearInterval(window._hbInterval);
@@ -2019,12 +2870,25 @@ function getAccounts() {
           if (!salaAtual || !isOnlineMode) return;
           var upd = {};
           upd[_souP1 ? 'lastSeen1' : 'lastSeen2'] = Date.now();
+          upd[_souP1 ? 'desconectado1' : 'desconectado2'] = 0;
           db.collection('salas').doc(salaAtual).update(upd).catch(function(){});
         }, 10000);
       salaUnsubscribe = db.collection('salas').doc(salald).onSnapshot(function(doc) {
-        if (!doc.exists) return;
+        if (!doc.exists) {
+          if (isOnlineMode && salaAtual === salald && !G.over) {
+            G.over = true;
+            if (window._hbInterval) clearInterval(window._hbInterval);
+            if (typeof avisoDesafio === 'function') avisoDesafio('A partida foi encerrada.');
+            if (typeof limparOnline === 'function') limparOnline();
+            if (typeof goToLobby === 'function') goToLobby();
+          }
+          return;
+        }
         var novoData = doc.data();
+        window._ultimoSnapshotSala = novoData;
         if (novoData.status === 'finalizada') {
+          limparPartidaSalva(nomeJogador);
+          if (novoData.placar && novoData.placar.length === 2) { scores = novoData.placar.slice(); if (typeof atualizarPlacar === 'function') atualizarPlacar(); }
           if (!G.over) {
             G.over = true;
               if (window._hbInterval) clearInterval(window._hbInterval);
@@ -2035,24 +2899,18 @@ function getAccounts() {
           }
           return;
         }
-          // DETECÇÃO DE DESCONEXÃO (30s sem sinal = W.O.)
-          var _lsOpp = _souP1 ? novoData.lastSeen2 : novoData.lastSeen1;
-          if (_lsOpp && _lsOpp > 0 && (Date.now() - _lsOpp > 30000)) {
-            var _meuIdx = _souP1 ? 0 : 1;
-            db.collection('salas').doc(salald).update({
-              status: 'finalizada',
-              vencedor: nomeJogador
-            }).catch(function(){});
-            if (!G.over) {
+          if (novoData.emote) mostrarEmote(novoData.emote);
+          var _assinatura = JSON.stringify([novoData.versao, novoData.turno, novoData.posicoes, novoData.paredesH, novoData.paredesV, novoData.placar, novoData.rodada, novoData.status, novoData.vencedorRodada, novoData.desconectado1, novoData.desconectado2, novoData.lastSeen1, novoData.lastSeen2]);
+          if (_assinatura !== window._assinaturaSala) { window._assinaturaSala = _assinatura; aplicarEstadoSala(novoData); }
+          if (novoData.vencedorRodada && !G.over) {
+            var _chaveRod = novoData.rodada + '|' + (novoData.placar || []).join('-') + '|' + novoData.vencedorRodada;
+            if (window._rodadaVista !== _chaveRod) {
+              window._rodadaVista = _chaveRod;
               G.over = true;
-              if (window._hbInterval) clearInterval(window._hbInterval);
-              if (typeof showWinOverlay === 'function') {
-                showWinOverlay('🏆 Vitória por W.O.!<span class="sub">Oponente desconectou</span>', _meuIdx);
-              }
+              var _idxRod = novoData.vencedorRodada === G.p1Name ? 0 : 1;
+              if (typeof showWinOverlay === 'function') showWinOverlay('◈ ' + novoData.vencedorRodada + ' vence a rodada!', _idxRod);
             }
-            return;
           }
-          aplicarEstadoSala(novoData);
         if (euSouJogadorDaVez() && !G.over && typeof selectPawn === 'function') {
           selectPawn(G.pos[G.turn][0], G.pos[G.turn][1]);
         }
@@ -2060,44 +2918,146 @@ function getAccounts() {
     }
 
 
-      // DESISTIR da partida online
+      // DESISTIR da partida online: -50 ELO + card avisando
       function desistirPartida() {
+        if (G.vsIA && !isOnlineMode) {
+          if (typeof window.confirmarAcaoJogo === 'function') window.confirmarAcaoJogo('Desistir da partida?', 'Desistir não é opção: você perderá a partida e -50 de ELO.', 'Desistir', function(){
+            document.getElementById('menu-dropdown').classList.remove('show');
+            try {
+              var _st = getStats();
+              _st.rankPoints = Math.max(0, (_st.rankPoints || 0) - 50);
+              _st.games = (_st.games || 0) + 1;
+              _st.losses = (_st.losses || 0) + 1;
+              _st.streak = 0;
+              if (!Array.isArray(_st.history)) _st.history = [];
+              _st.history.unshift({ date: Date.now(), mode: 'Computador', result: 'Derrota', points: -50, walls: 0, moves: 0, rounds: 1, time: 30, xp: 0 });
+              if (_st.history.length > 100) _st.history.pop();
+              saveStats(_st);
+              var _uid = firebase.auth().currentUser && firebase.auth().currentUser.uid;
+              if (_uid && window.currentUserId && _uid === window.currentUserId) db.collection('users').doc(_uid).set({ stats: _st, updatedAt: firebase.firestore.FieldValue.serverTimestamp() }, { merge: true }).catch(function(){});
+            } catch (eSt) {}
+            G.over = true; stopTimer();
+            document.getElementById('win-message').innerHTML = '🏳️ Você desistiu<span class="sub">-50 ELO</span>';
+            document.getElementById('win-overlay').classList.add('show');
+            document.getElementById('btn-close-win').style.display = 'block';
+            setTimeout(function(){
+              document.getElementById('win-overlay').classList.remove('show');
+              document.getElementById('btn-close-win').style.display = 'none';
+              goToLobby();
+            }, 3500);
+          });
+          return;
+        }
         if (!isOnlineMode || !salaAtual || !G.online) return;
-        if (!confirm('Tem certeza que deseja desistir? Você perderá a partida.')) return;
+        if (!window._desistirConfirmado) { if (typeof window.confirmarAcaoJogo === 'function') window.confirmarAcaoJogo('Desistir da partida?', 'Você perderá a partida e -50 de ELO. O oponente vence na hora.', 'Desistir', function(){ window._desistirConfirmado = true; desistirPartida(); window._desistirConfirmado = false; }); return; }
+        limparPartidaSalva();
         var _souP1 = (G.meuIndice === 0);
         var _vencNome = _souP1 ? G.p2Name : G.p1Name;
         if (window._hbInterval) clearInterval(window._hbInterval);
+        // Penalidade aplicada pelo PROPRIO jogador antes de sair:
+        // so o dono pode escrever o proprio perfil (regras do
+        // Firestore), por isso o -50 e aqui, e nao no oponente.
+        try {
+          var _st = getStats();
+          _st.rankPoints = Math.max(0, (_st.rankPoints || 0) - 50);
+          _st.games = (_st.games || 0) + 1;
+          _st.losses = (_st.losses || 0) + 1;
+          _st.streak = 0;
+          if (!Array.isArray(_st.history)) _st.history = [];
+          _st.history.unshift({
+            date: Date.now(),
+            mode: 'Online',
+            result: 'Derrota',
+            points: -50,
+            walls: (typeof seriesStats !== 'undefined' && seriesStats) ? seriesStats.userWalls : 0,
+            moves: (typeof seriesStats !== 'undefined' && seriesStats) ? seriesStats.userMoves : 0,
+            rounds: (typeof config !== 'undefined' && config) ? config.rounds : 1,
+            time: (typeof config !== 'undefined' && config) ? config.time : 30,
+            xp: 0
+          });
+          if (_st.history.length > 100) _st.history.pop();
+          saveStats(_st);
+          try {
+            var _uid = firebase.auth().currentUser && firebase.auth().currentUser.uid;
+            if (_uid && window.currentUserId && _uid === window.currentUserId) db.collection('users').doc(_uid).set({ stats: _st, updatedAt: firebase.firestore.FieldValue.serverTimestamp() }, { merge: true }).catch(function(){});
+          } catch (eUid) {}
+        } catch (eSt) {}
+        G.over = true;
+        stopTimer();
         db.collection('salas').doc(salaAtual).update({
           status: 'finalizada',
           vencedor: _vencNome
         }).then(function() {
-          if (typeof limparOnline === 'function') limparOnline();
-          if (typeof goToLobby === 'function') goToLobby();
+          // Card para quem desistiu, igual ao card de vitoria
+          document.getElementById('menu-dropdown').classList.remove('show');
+          document.getElementById('win-message').innerHTML = '🏳️ Você desistiu<span class="sub">-50 ELO</span>';
+          document.getElementById('win-overlay').classList.add('show');
+          document.getElementById('btn-close-win').style.display = 'block';
+          setTimeout(function() {
+            document.getElementById('win-overlay').classList.remove('show');
+            document.getElementById('btn-close-win').style.display = 'none';
+            if (typeof limparOnline === 'function') limparOnline();
+            if (typeof goToLobby === 'function') goToLobby();
+          }, 3500);
         }).catch(function(e) {
-          alert('Erro ao desistir: ' + e.message);
+          window.avisoJogo('Erro ao desistir: ' + e.message);
         });
       }
 
     function enviarJogadaOnline(jogada) {
       if (!salaAtual || !isOnlineMode) return;
-      if (!euSouJogadorDaVez()) return;
+      // NAO checar euSouJogadorDaVez() aqui: doMove/placeWall ja validaram
+      // a vez ANTES de jogar, e nextTurn() ja virou o turno pro oponente
+      // antes de chamar esta funcao. Checar aqui barrava TODO o envio.
       var salaRef = db.collection('salas').doc(salaAtual);
       var paredes = paredesLocalParaFirestore();
       var posicoes = [{r: G.pos[0][0], c: G.pos[0][1]}, {r: G.pos[1][0], c: G.pos[1][1]}];
       var paredesRestantes = [G.walls[0], G.walls[1]];
+      var _skinsOnline = (window.onlineSkins && window.onlineSkins.length === 2) ? window.onlineSkins.slice() : ['classic', 'classic'];
+      if (typeof G.meuIndice === 'number') _skinsOnline[G.meuIndice] = (typeof getStats === 'function' ? getStats().equippedSkin : 'classic') || 'classic';
       var turno = G.turn;
       var update = {
         posicoes: posicoes,
         paredesH: paredes.paredesH,
         paredesV: paredes.paredesV,
         paredesRestantes: paredesRestantes,
-        turno: turno
+        turno: turno,
+        turnoInicio: Date.now(),
+        placar: scores.slice(),
+        rodadas: config.rounds,
+        tempo: config.time,
+        rodada: currentRound,
+        skin1: _skinsOnline[0],
+        skin2: _skinsOnline[1]
       };
       if (G.over || (G.pos[0][0] === 0) || (G.pos[1][0] === 8)) {
-        update.status = 'finalizada';
-        update.vencedor = (G.pos[0][0] === 0) ? G.p1Name : G.p2Name;
+        var _vencRod = (G.pos[0][0] === 0) ? G.p1Name : G.p2Name;
+        var _needed = Math.floor(config.rounds / 2) + 1;
+        update.vencedorRodada = _vencRod;
+        if (currentRound >= config.rounds || scores[0] >= _needed || scores[1] >= _needed) {
+          update.status = 'finalizada';
+          update.vencedor = scores[0] > scores[1] ? G.p1Name : scores[1] > scores[0] ? G.p2Name : _vencRod;
+        } else {
+          update.status = 'em_andamento';
+        }
       }
-      salaRef.update(update).catch(function(err) {
+      var _versaoEsperada = (typeof window._versaoSala === 'number') ? window._versaoSala : 0;
+      update.versao = _versaoEsperada + 1;
+      db.runTransaction(function(tx) {
+        return tx.get(salaRef).then(function(doc) {
+          if (!doc.exists) return;
+          var _atual = doc.data() || {};
+          var _vAtual = (typeof _atual.versao === 'number') ? _atual.versao : 0;
+          if (_vAtual > _versaoEsperada) {
+            // Estado velho: nao sobrescreve. Aplica o fresco.
+            window._versaoSala = _vAtual;
+            aplicarEstadoSala(_atual);
+            return;
+          }
+          tx.update(salaRef, update);
+          window._versaoSala = update.versao;
+        });
+      }).catch(function(err) {
         console.error('Erro ao enviar jogada:', err);
         if (typeof st === 'function') st('Erro de sincronização. Tente de novo.');
       });
@@ -2113,7 +3073,7 @@ function getAccounts() {
       if (statusEl) statusEl.textContent = '🔄 Carregando salas...';
 
       listaSalasUnsubscribe = db.collection('salas')
-        .where('status', '==', 'esperando')
+        .where('status', '==', 'esperando').limit(50)
         .onSnapshot(function(snapshot) {
           var lista = document.getElementById('sala-lista');
           if (!lista) return;
@@ -2125,30 +3085,43 @@ function getAccounts() {
             return;
           }
 
-          if (statusEl) statusEl.textContent = '📋 ' + snapshot.size + ' sala(s) disponível(eis)';
+          var mostradas = 0;
 
           snapshot.forEach(function(doc) {
             var data = doc.data();
+            if (data.desafioRecusado) return;
+            if (data.desafioExpiraEm && data.desafioExpiraEm <= Date.now()) return;
+            if (data.lastSeen1 && Date.now() - data.lastSeen1 > 300000 && !data.desafioPara) { db.collection('salas').doc(doc.id).delete().catch(function(){}); return; }
+            if (data.lastSeen1 && Date.now() - data.lastSeen1 > 120000) return;
+            if (data.desafioPara && data.desafioPara.toLowerCase() !== (currentUser || '').toLowerCase()) return;
+            mostradas++;
             var el = document.createElement('div');
             el.className = 'sala-item';
             el.style.cssText = 'display:flex;justify-content:space-between;align-items:center;padding:12px;border-bottom:1px solid rgba(255,215,140,0.06);';
 
             var cadeado = data.senha && data.senha !== '' ? '🔒' : '🔓';
-            var jogador = data.jogador1 || 'Anônimo';
+            var jogador = (data.desafioPara && data.desafioPara.toLowerCase() === (currentUser || '').toLowerCase()) ? ('⚔️ ' + data.jogador1 + ' te desafiou!') : (data.nomeSala || data.jogador1 || 'Anônimo'); // NOME DA SALA: mostra o nome digitado, nao o jogador
 
             el.innerHTML =
-              '<span style="color:#f0e6d3;font-weight:bold;">' + jogador + ' ' + cadeado + '</span>' +
+              '<span style="color:#f0e6d3;font-weight:bold;">' + escHtml(jogador) + ' ' + cadeado + '</span>' +
               '<span style="color:#b8a99a;font-size:12px;">1/2</span>' +
               '<button class="sala-btn" data-id="' + doc.id + '" style="background:rgba(212,163,115,0.15);border:1px solid #d4a373;color:#d4a373;border-radius:8px;padding:6px 16px;font-weight:bold;cursor:pointer;">Entrar</button>';
 
             lista.appendChild(el);
           });
 
+          if (!mostradas) {
+            lista.innerHTML = '<div class="history-empty" style="padding:20px;text-align:center;color:#666;">📭 Nenhuma sala aberta.<br>Crie uma para começar!</div>';
+            if (statusEl) statusEl.textContent = '💡 Nenhuma sala disponível. Crie uma!';
+          } else if (statusEl) {
+            statusEl.textContent = '📋 ' + mostradas + ' sala(s) disponível(eis)';
+          }
+
           lista.querySelectorAll('.sala-btn').forEach(function(btn) {
             btn.addEventListener('click', function() {
               var id = this.getAttribute('data-id');
               if (!currentUser) {
-                alert('Faça login primeiro.');
+                window.avisoJogo('Faça login primeiro.');
                 return;
               }
               entrarSalaComSenha(id, currentUser);
@@ -2177,6 +3150,7 @@ function getAccounts() {
     var config = {time: 30, rounds: 1};
     var scores = [0,0], currentRound = 1;
     var timerInterval = null, currentTime = 30, timerRunning = false;
+    var timerTurno = -1; // turno que o timer atual esta contando
     var gameActive = false, resetPending = false, matchFinished = false;
     var seriesStats = {userWalls: 0, userMoves: 0};
     var canvas = document.getElementById('board'), ctx = canvas.getContext('2d');
@@ -2187,14 +3161,15 @@ function getAccounts() {
     function getStats() {
       if (currentUser) {
         var s = getUserStats(currentUser);
-        return {games: s.games, wins: s.wins, losses: s.losses || 0, streak: s.streak || 0, maxStreak: s.maxStreak || 0, rankPoints: s.rankPoints || 0, maxRankPoints: s.maxRankPoints || 0, history: s.history || [], totalWalls: s.totalWalls || 0, totalTurns: s.totalTurns || 0, sumPointsVictories: s.sumPointsVictories || 0, opponentEloSum: s.opponentEloSum || 0, opponentCount: s.opponentCount || 0, level: s.level || 1, xp: s.xp || 0, equippedTitle: s.equippedTitle || 'Recruta', ownedSkins: s.ownedSkins || ['classic'], equippedSkin: s.equippedSkin || 'classic', localGames: s.localGames || 0, expertWins: s.expertWins || 0, medals: s.medals || []};
+        return {points: s.points || 0, games: s.games, wins: s.wins, losses: s.losses || 0, streak: s.streak || 0, maxStreak: s.maxStreak || 0, rankPoints: s.rankPoints || 0, maxRankPoints: s.maxRankPoints || 0, history: s.history || [], totalWalls: s.totalWalls || 0, totalTurns: s.totalTurns || 0, sumPointsVictories: s.sumPointsVictories || 0, opponentEloSum: s.opponentEloSum || 0, opponentCount: s.opponentCount || 0, level: s.level || 1, xp: s.xp || 0, equippedTitle: s.equippedTitle || 'Recruta', ownedSkins: s.ownedSkins || ['classic'], equippedSkin: s.equippedSkin || 'classic', localGames: s.localGames || 0, expertWins: s.expertWins || 0, medals: s.medals || [], trofeusArena: Array.isArray(s.trofeusArena) ? s.trofeusArena : [], finaisArena: s.finaisArena || 0, conquistaEquipada: s.conquistaEquipada || null, tituloArena: s.tituloArena || null, temporadaAtual: s.temporadaAtual != null ? s.temporadaAtual : null};
       }
-      return {games:0,wins:0,losses:0,streak:0,maxStreak:0,rankPoints:0,maxRankPoints:0,history:[],totalWalls:0,totalTurns:0,sumPointsVictories:0,opponentEloSum:0,opponentCount:0,level:1,xp:0,equippedTitle:'Recruta', ownedSkins:['classic'], equippedSkin:'classic', localGames:0, expertWins:0, medals:[]};
+      return {points:0,games:0,wins:0,losses:0,streak:0,maxStreak:0,rankPoints:0,maxRankPoints:0,history:[],totalWalls:0,totalTurns:0,sumPointsVictories:0,opponentEloSum:0,opponentCount:0,level:1,xp:0,equippedTitle:'Recruta', ownedSkins:['classic'], equippedSkin:'classic', localGames:0, expertWins:0, medals:[], trofeusArena:[], finaisArena:0, conquistaEquipada:null, tituloArena:null, temporadaAtual:null};
     }
 
     function saveStats(stats) {
       if (!currentUser) return; // estatísticas ignoradas (sem usuário)
       var userStats = getUserStats(currentUser);
+      userStats.points = stats.points || 0;
       userStats.games = stats.games;
       userStats.wins = stats.wins;
       userStats.losses = stats.losses;
@@ -2216,12 +3191,19 @@ function getAccounts() {
       userStats.localGames = stats.localGames || 0;
       userStats.expertWins = stats.expertWins || 0;
       userStats.medals = stats.medals || [];
+      if (stats.trofeusArena !== undefined) userStats.trofeusArena = Array.isArray(stats.trofeusArena) ? stats.trofeusArena : [];
+      if (stats.finaisArena !== undefined) userStats.finaisArena = stats.finaisArena || 0;
+      if (stats.conquistaEquipada !== undefined) userStats.conquistaEquipada = stats.conquistaEquipada || null;
+      if (stats.tituloArena !== undefined) userStats.tituloArena = stats.tituloArena || null;
+      if (stats.temporadaAtual !== undefined) userStats.temporadaAtual = stats.temporadaAtual != null ? stats.temporadaAtual : null;
       updateUserStats(currentUser, userStats);
     }
 
     function drawPawn(p, x, y, rad, active, rotateText) {
       var skinId = null;
-      if (p === 0 && currentUser) {
+      if (typeof isOnlineMode !== 'undefined' && isOnlineMode && window.onlineSkins && window.onlineSkins[p]) {
+        skinId = window.onlineSkins[p];
+      } else if (p === 0 && currentUser) {
         var stats = getStats();
         skinId = stats.equippedSkin || 'classic';
       }
@@ -2237,6 +3219,10 @@ function getAccounts() {
         ctx.shadowColor = skin.cor1;
         ctx.shadowBlur = 22 * pulse;
         if (skin.efeito === 'dragon') {
+    // PATCH-39: gira so a skin do jogador 1 (peao de cima)
+    // para apontar para o meio do tabuleiro; a do jogador 0
+    // (peao de baixo) ja aponta para o meio.
+    if (p === 1) { ctx.save(); ctx.translate(x, y); ctx.rotate(Math.PI); ctx.translate(-x, -y); }
           for(var i = 0; i < 18; i++) {
             var angle = time * 2.5 + i * 0.35;
             var dist = Math.sin(time * 4 + i) * rad * 0.7 + rad * 0.3;
@@ -2255,6 +3241,7 @@ function getAccounts() {
           ctx.arc(x, y, rad * 1.35, 0, Math.PI * 2);
           ctx.fill();
           ctx.globalAlpha = 1;
+    if (p === 1) { ctx.restore(); }
         } else if (skin.efeito === 'blackhole') {
           for(var i = 0; i < 36; i++) {
             var a = time * 1.8 + i * (Math.PI * 2 / 36);
@@ -2303,6 +3290,10 @@ function getAccounts() {
           ctx.arc(x, y, rad * 1.02, 0, Math.PI * 2);
           ctx.stroke();
         } else if (skin.efeito === 'fire' || skin.efeito === 'thunderstorm' || skin.efeito === 'volcano' || skin.efeito === 'skull' || skin.efeito === 'inferno' || skin.efeito === 'lava' || skin.efeito === 'meteor') {
+    // PATCH-39: gira so a skin do jogador 1 (peao de cima)
+    // para apontar para o meio do tabuleiro; a do jogador 0
+    // (peao de baixo) ja aponta para o meio.
+    if (p === 1) { ctx.save(); ctx.translate(x, y); ctx.rotate(Math.PI); ctx.translate(-x, -y); }
           var flameColor1 = skin.efeito === 'thunderstorm' ? '#ffff00' : skin.efeito === 'volcano' ? '#ff4500' : skin.efeito === 'skull' ? '#00ff00' : skin.efeito === 'inferno' ? '#ff0000' : skin.efeito === 'lava' ? '#ff4500' : skin.efeito === 'meteor' ? '#ff8c00' : '#ff4500';
           var flameColor2 = skin.efeito === 'thunderstorm' ? '#808080' : skin.efeito === 'volcano' ? '#8b0000' : skin.efeito === 'skull' ? '#ff00ff' : skin.efeito === 'inferno' ? '#8b0000' : skin.efeito === 'lava' ? '#8b0000' : skin.efeito === 'meteor' ? '#8b0000' : '#ffd700';
           for(var i = 0; i < 12; i++) {
@@ -2317,6 +3308,7 @@ function getAccounts() {
             ctx.fill();
           }
           ctx.globalAlpha = 1;
+    if (p === 1) { ctx.restore(); }
         } else if (skin.efeito === 'ice' || skin.efeito === 'ice_dragon') {
           for(var i = 0; i < 10; i++) {
             var angle = time * 1.5 + i * 0.63;
@@ -2474,6 +3466,10 @@ function getAccounts() {
             ctx.stroke();
           }
         } else if (skin.efeito === 'crown' || skin.efeito === 'rei') {
+    // PATCH-39: gira so a skin do jogador 1 (peao de cima)
+    // para apontar para o meio do tabuleiro; a do jogador 0
+    // (peao de baixo) ja aponta para o meio.
+    if (p === 1) { ctx.save(); ctx.translate(x, y); ctx.rotate(Math.PI); ctx.translate(-x, -y); }
           ctx.fillStyle = '#ffd700';
           ctx.beginPath();
           ctx.moveTo(x - rad * 0.6, y - rad * 0.6);
@@ -2485,10 +3481,11 @@ function getAccounts() {
           ctx.lineTo(x + rad * 0.6, y - rad * 0.6);
           ctx.closePath();
           ctx.fill();
+    if (p === 1) { ctx.restore(); }
         }
       }
 
-      if (skin && p === 0) {
+      if (skin && (p === 0 || skinId !== 'classic')) {
         var cor1 = skin.cor1, cor2 = skin.cor2;
         if (skin.efeito === 'blackhole') {
           ctx.fillStyle = '#fff';
@@ -2508,6 +3505,10 @@ function getAccounts() {
         ctx.lineWidth = active ? 2 : 1;
         ctx.beginPath();
         if (skin.forma === 'dragon') {
+    // PATCH-39: gira so a skin do jogador 1 (peao de cima)
+    // para apontar para o meio do tabuleiro; a do jogador 0
+    // (peao de baixo) ja aponta para o meio.
+    if (p === 1) { ctx.save(); ctx.translate(x, y); ctx.rotate(Math.PI); ctx.translate(-x, -y); }
           ctx.ellipse(x, y + rad*0.1, rad*0.75, rad*0.9, 0, 0, Math.PI*2);
           ctx.fill();
           ctx.beginPath();
@@ -2538,6 +3539,7 @@ function getAccounts() {
           ctx.arc(x - rad*0.15, y - rad*0.55, rad*0.08, 0, Math.PI*2);
           ctx.arc(x + rad*0.15, y - rad*0.55, rad*0.08, 0, Math.PI*2);
           ctx.fill();
+    if (p === 1) { ctx.restore(); }
         } else {
           switch(skin.forma) {
             case 'circle': ctx.arc(x, y, rad, 0, Math.PI*2); break;
@@ -2986,6 +3988,12 @@ function getAccounts() {
     // ===== Desenho do tabuleiro =====
     function draw() {
       if (typeof isOnlineMode !== 'undefined' && isOnlineMode) { canvas.style.transform = (G.meuIndice === 1) ? 'rotate(180deg)' : 'none'; }
+      // ONLINE: pisos so para o jogador da vez. Se nao for a minha vez,
+      // nao desenha os pisos do oponente, mesmo que G.moves esteja setado.
+      if (typeof isOnlineMode !== 'undefined' && isOnlineMode && !euSouJogadorDaVez()) { G.moves = []; G.sel = null; }
+      // ONLINE: pisos so para o jogador da vez. Se nao for a minha vez,
+      // nao desenha os pisos do oponente, mesmo que G.moves esteja setado.
+      if (typeof isOnlineMode !== 'undefined' && isOnlineMode && !euSouJogadorDaVez()) { G.moves = []; G.sel = null; }
       if (!BOARD || BOARD < 10) return;
       ctx.clearRect(0,0,BOARD,BOARD);
       ctx.fillStyle='#1a1410'; rr(0,0,BOARD,BOARD,14); ctx.fill();
@@ -3040,7 +4048,7 @@ function getAccounts() {
       for (var p=0; p<2; p++) {
         var r = G.pos[p][0], c = G.pos[p][1]; var x = c*PAT + SZ/2, y = r*PAT + SZ/2, rad = SZ*0.32;
         var active = G.turn === p && !G.over;
-        var rotateText = (p === 1 && !G.vsIA);
+        var rotateText = (typeof isOnlineMode !== 'undefined' && isOnlineMode) ? (G.meuIndice === 1) : (p === 1 && !G.vsIA);
         drawPawn(p, x, y, rad, active, rotateText);
       }
     }
@@ -3078,6 +4086,10 @@ function getAccounts() {
       var playerName = (G.turn === 0 ? G.p1Name : G.p2Name).toUpperCase();
       timerDisplayEl.className = G.turn === 0 ? 'vez1' : 'vez2';
       timerDisplayEl.innerHTML = '<span>' + playerName + '</span><span class="tempo" id="timerDisplay">' + currentTime + '</span>';
+      // TIMER ONLINE: so reinicia quando o turno MUDA ou o timer parou.
+      // Antes, qualquer draw/updateWallIndicators/snapshot (inclusive
+      // heartbeat de 10s) reiniciava e voltava currentTime para 30.
+      if (G.turn === timerTurno && timerRunning) return;
       stopTimer();
       if (!G.over && gameActive && !matchFinished) startTimer();
     }
@@ -3099,18 +4111,27 @@ function getAccounts() {
     function setIAThinking(v) { G.iaThinking = v; iaTh.className = v ? 'show' : ''; if (!v) updateTimerDisplay(); }
     function startTimer() {
       stopTimer(); if (G.over || !gameActive || matchFinished) return;
-      currentTime = config.time;
+      // So zera o tempo num turno novo; no mesmo turno mantem o restante.
+      if (timerTurno !== G.turn) {
+        currentTime = config.time;
+        timerTurno = G.turn;
+      }
       var el = document.getElementById('timerDisplay'); if (el) el.textContent = currentTime;
       timerRunning = true;
       timerInterval = setInterval(function() {
         currentTime--;
         var el = document.getElementById('timerDisplay'); if (el) el.textContent = currentTime;
-        if (currentTime <= 0) {
+        if (currentTime <= ((typeof isOnlineMode !== 'undefined' && isOnlineMode) ? -2 : 0)) {
           clearInterval(timerInterval); timerRunning = false;
           var vencedor = 1 - G.turn;
           scores[vencedor]++; atualizarPlacar();
           G.over = true; G.mode = 'move'; syncBtn(); setIAThinking(false);
           var nomeVencedor = vencedor === 0 ? G.p1Name : G.p2Name;
+          // ONLINE: avisa o oponente que o tempo acabou, senao a vitoria
+          // por tempo ficava so local e o outro lado continuava jogando.
+          if (typeof isOnlineMode !== 'undefined' && isOnlineMode && salaAtual) {
+            try { var _neededT = Math.floor(config.rounds / 2) + 1; var _fimSerie = currentRound >= config.rounds || scores[0] >= _neededT || scores[1] >= _neededT; db.collection('salas').doc(salaAtual).update(_fimSerie ? { status: 'finalizada', vencedor: scores[0] > scores[1] ? G.p1Name : scores[1] > scores[0] ? G.p2Name : nomeVencedor, vencedorRodada: nomeVencedor, placar: scores.slice(), rodada: currentRound } : { status: 'em_andamento', vencedorRodada: nomeVencedor, placar: scores.slice(), rodada: currentRound }).catch(function(){}); } catch (e) {}
+          }
           showWinOverlay('⏰ Tempo esgotado!<span class="sub">' + nomeVencedor + ' vence a rodada!</span>', vencedor);
         }
       }, 1000);
@@ -3151,12 +4172,12 @@ function getAccounts() {
       setTimeout(function() { container.innerHTML = ''; }, 4500);
       document.getElementById('win-overlay').classList.add('show');
       if (autoResetTimer) clearTimeout(autoResetTimer);
-      autoResetTimer = setTimeout(function() {
+      autoResetTimer = setTimeout(async function() {
         document.getElementById('win-overlay').classList.remove('show');
         var needed = Math.floor(config.rounds / 2) + 1;
         if (currentRound >= config.rounds || scores[0] >= needed || scores[1] >= needed) {
           matchFinished = true; gameActive = false;
-          var winner = scores[0] > scores[1] ? 0 : scores[1] > scores[0] ? 1 : -1;
+          var winner = scores[0] > scores[1] ? 0 : scores[1] > scores[0] ? 1 : (typeof vencedor === 'number' && vencedor >= 0 ? vencedor : -1);
           if (winner !== -1) {
               var stats = getStats();
 
@@ -3166,7 +4187,25 @@ function getAccounts() {
               if (typeof isOnlineMode !== 'undefined' && isOnlineMode) {
                 var _euVenci = (winner === 0 && G.p1Name === currentUser) || (winner === 1 && G.p2Name === currentUser);
                 var _meuElo = stats.rankPoints || 0;
-                var _pontosBase = _euVenci ? 25 : -15;
+                // ELO JUSTO: base simetrica de 20, ajustada pela
+                // diferenca de ELO. Ganhar de gente mais forte vale
+                // mais; perder para gente mais fraca tira mais.
+                var _eloOponente = _meuElo;
+                try {
+                  var _nomeOponente = (G.p1Name === currentUser) ? G.p2Name : G.p1Name;
+                  if (_nomeOponente && _nomeOponente !== 'Aguardando...' && _nomeOponente !== 'Player 2') {
+                    var _nickOp = await db.collection('usernames').doc(String(_nomeOponente).toLowerCase()).get();
+                    if (_nickOp.exists) {
+                      var _uidOp = (_nickOp.data() || {}).uid || (_nickOp.data() || {}).userId;
+                      if (_uidOp) {
+                        var _docOp = await db.collection('users').doc(_uidOp).get();
+                        if (_docOp.exists) _eloOponente = (((_docOp.data() || {}).stats || {}).rankPoints || 0);
+                      }
+                    }
+                  }
+                } catch (eOp) { /* sem ELO do oponente: trata como igual */ }
+                var _ajuste = Math.max(-10, Math.min(10, Math.round((_eloOponente - _meuElo) / 40)));
+                var _pontosBase = _euVenci ? (20 + _ajuste) : -(20 - _ajuste);
                 var _xpGanho = _euVenci ? 80 : 20;
 
                 stats.games++;
@@ -3182,6 +4221,7 @@ function getAccounts() {
                 stats.rankPoints = Math.round(stats.rankPoints * 100) / 100;
                 stats.maxRankPoints = Math.max(stats.maxRankPoints || 0, stats.rankPoints);
                 stats.xp = (stats.xp || 0) + _xpGanho;
+                stats.points = (stats.points || 0) + (_euVenci ? 150 : 40);
                 while (stats.level < 100 && stats.xp >= xpParaProximoNivel(stats.level)) {
                   stats.xp -= xpParaProximoNivel(stats.level);
                   stats.level++;
@@ -3202,13 +4242,37 @@ function getAccounts() {
                   xp: _xpGanho
                 });
                 if (stats.history.length > 100) stats.history.pop();
+                try{
+                  var _arenaDoc=await db.collection('config').doc('arena').get();
+                  if(_arenaDoc.exists){
+                    var _ar=_arenaDoc.data()||{};
+                    var _nomesFinal=[_ar.finalista1,_ar.finalista2];
+                    var _jogadores=[G.p1Name,G.p2Name];
+                    var _ehFinal=_ar.status!=='encerrada'&&_nomesFinal.indexOf(_jogadores[0])>=0&&_nomesFinal.indexOf(_jogadores[1])>=0;
+                    if(_ehFinal){
+                      var _vencedorNome=_jogadores[winner];
+                      var _idx=_nomesFinal.indexOf(_vencedorNome);
+                      var _placar=Array.isArray(_ar.placar)?_ar.placar.slice():[0,0];
+                      _placar[_idx]=(_placar[_idx]||0)+1;
+                      var _campeao=_placar[_idx]>=2?_vencedorNome:null;
+                      await db.collection('config').doc('arena').set({placar:_placar,campeao:_campeao,status:_campeao?'encerrada':_ar.status},{merge:true});
+                      if(_campeao){
+                        stats.finaisArena=(stats.finaisArena||0)+1;
+                        if(_campeao===currentUser){
+                          if(!Array.isArray(stats.trofeusArena))stats.trofeusArena=[];
+                          if(stats.trofeusArena.indexOf(_ar.temporada)<0)stats.trofeusArena.push(_ar.temporada);
+                        }
+                      }
+                    }
+                  }
+                }catch(eArena){}
                 saveStats(stats);
                 if (currentUser && typeof updateRankDisplay === 'function') updateRankDisplay(currentUser);
               }
 
               // Detectar títulos locais ANTES de atualizar
               var titulosAntes = [];
-              if (!G.vsIA && typeof LOCAL_GAMES_TITLES !== 'undefined') {
+              if (!G.vsIA && !isOnlineMode && typeof LOCAL_GAMES_TITLES !== 'undefined') {
                 for (var i = 0; i < LOCAL_GAMES_TITLES.length; i++) {
                   if ((stats.localGames || 0) >= LOCAL_GAMES_TITLES[i].minLocalGames) {
                     titulosAntes.push(LOCAL_GAMES_TITLES[i].title);
@@ -3225,7 +4289,9 @@ function getAccounts() {
 
               // Modo local: sem progressão de perfil.
               // Só conta pra títulos específicos (vs IA Expert, 2 Jogadores).
-              if (!G.vsIA) {
+              // ONLINE NAO CONTA: titulos de 2 Jogadores so desbloqueiam
+              // no modo 2 Jogadores, nao no Online.
+              if (!G.vsIA && !isOnlineMode) {
                 stats.localGames = (stats.localGames || 0) + 1;
               }
               if (G.vsIA && G.nivelIA === 'expert' && winner === 0) {
@@ -3235,7 +4301,7 @@ function getAccounts() {
 
               // Detectar títulos locais DEPOIS de atualizar
               var titulosNovos = [];
-              if (!G.vsIA && typeof LOCAL_GAMES_TITLES !== 'undefined') {
+              if (!G.vsIA && !isOnlineMode && typeof LOCAL_GAMES_TITLES !== 'undefined') {
                 for (var i = 0; i < LOCAL_GAMES_TITLES.length; i++) {
                   var t = LOCAL_GAMES_TITLES[i];
                   if ((stats.localGames || 0) >= t.minLocalGames && titulosAntes.indexOf(t.title) === -1) {
@@ -3264,7 +4330,7 @@ function getAccounts() {
               // MODO ONLINE: card com ganho de ELO/XP
               if (typeof isOnlineMode !== 'undefined' && isOnlineMode) {
                 var _euVenciCard = (winner === 0 && G.p1Name === currentUser) || (winner === 1 && G.p2Name === currentUser);
-                var _eloDelta = _euVenciCard ? '+25' : '-15';
+                var _eloDelta = (_pontosBase >= 0 ? '+' : '') + _pontosBase;
                 var _xpCard = _euVenciCard ? '+80' : '+20';
                 var _corElo = _euVenciCard ? '#10b981' : '#e94560';
                 cardsSeq.push({
@@ -3292,6 +4358,7 @@ function getAccounts() {
               function renderCard(idx) {
                 msgEl.innerHTML = cardsSeq[idx].html;
                 newBtn.textContent = (idx < cardsSeq.length - 1) ? 'PRÓXIMO ▶' : 'FECHAR';
+                if (typeof btnRevanche !== 'undefined' && btnRevanche) btnRevanche.style.display = (idx === cardsSeq.length - 1) ? 'block' : 'none';
               }
 
               newBtn.addEventListener('click', function () {
@@ -3303,8 +4370,34 @@ function getAccounts() {
                 // Último card — fecha e volta pro lobby
                 document.getElementById('win-overlay').classList.remove('show');
                 newBtn.style.display = 'none';
+                var _revFechar = document.getElementById('btn-revanche');
+                if (_revFechar) _revFechar.remove();
                 if (typeof goToLobby === 'function') goToLobby();
               });
+
+              // PATCH-163 REVANCHE: so no online, desafia o mesmo
+              // oponente reusando o desafio (aceitar/recusar, 60s).
+              var _revAntigo = document.getElementById('btn-revanche');
+              if (_revAntigo) _revAntigo.remove();
+              var btnRevanche = null;
+              if (typeof isOnlineMode !== 'undefined' && isOnlineMode) {
+                var _opRevanche = (G.p1Name === currentUser) ? G.p2Name : G.p1Name;
+                if (_opRevanche && _opRevanche !== 'Aguardando...' && _opRevanche !== 'Player 2' && _opRevanche !== currentUser) {
+                  btnRevanche = document.createElement('button');
+                  btnRevanche.id = 'btn-revanche';
+                  btnRevanche.textContent = '🔁 REVANCHE';
+                  btnRevanche.style.cssText = 'display:none;width:100%;margin-top:14px;background:#ffd700;border:none;color:#1a1410;border-radius:12px;padding:12px;font-weight:900;font-size:15px;cursor:pointer;';
+                  btnRevanche.onclick = function() {
+                    btnRevanche.disabled = true;
+                    btnRevanche.remove();
+                    document.getElementById('win-overlay').classList.remove('show');
+                    newBtn.style.display = 'none';
+                    if (typeof goToLobby === 'function') goToLobby();
+                    if (typeof desafiarJogador === 'function') desafiarJogador(_opRevanche);
+                  };
+                  msgEl.parentNode.appendChild(btnRevanche);
+                }
+              }
 
               renderCard(0);
               newBtn.style.display = 'block';
@@ -3328,13 +4421,15 @@ function getAccounts() {
       if (!gameActive || G.over || matchFinished) return;
         // ONLINE: só joga na sua vez
         if (isOnlineMode && !euSouJogadorDaVez()) return;
-      if (G.turn === 0) seriesStats.userMoves++;
+        if (window._paredePendente) { st('Confirme ou desfaça a parede'); return; }
+      if (G.turn === (G.online && typeof G.meuIndice === 'number' ? G.meuIndice : 0)) seriesStats.userMoves++;
       G.hist.push({type:'move', turn:G.turn, from:G.pos[G.turn].slice()});
       G.pos[G.turn] = [r,c]; G.sel = null; G.moves = [];
       checkWin();
       if (!G.over) {
         setMode('move'); nextTurn();
         if (G.vsIA && G.turn === 1 && !G.over) scheduleIA();
+        else if (typeof isOnlineMode !== 'undefined' && isOnlineMode && !euSouJogadorDaVez()) { G.sel = null; G.moves = []; }
         else { selectPawn(G.pos[G.turn][0], G.pos[G.turn][1]); }
       }
       updateWallIndicators(); draw();
@@ -3344,22 +4439,95 @@ function getAccounts() {
       if (!gameActive || G.over || matchFinished) return;
         // ONLINE: só joga na sua vez
         if (isOnlineMode && !euSouJogadorDaVez()) return;
+        if (window._paredePendente) { st('Confirme ou desfaça a parede'); return; }
       var r = ni-1, c = nj-1;
       if (!canPlace(r,c,ori)) { st('Posição inválida!'); return; }
-      if (G.turn === 0) seriesStats.userWalls++;
+      if (G.turn === (G.online && typeof G.meuIndice === 'number' ? G.meuIndice : 0)) seriesStats.userWalls++;
       G.hist.push({type:'wall', turn:G.turn, r:r, c:c, ori:ori, walls:G.walls.slice(), owH:G.wallOwnerH.slice(), owV:G.wallOwnerV.slice()});
       if (ori === 'H') { G.pH.push([r,c]); G.wallOwnerH.push(G.turn); }
       else { G.pV.push([r,c]); G.wallOwnerV.push(G.turn); }
       G.walls[G.turn]--; G.sel = null; G.moves = []; G.validH = []; G.validV = []; G.hoverNode = null;
       st('Parede! Restam ' + G.walls[G.turn]);
       checkWin();
-      if (!G.over) {
-        setMode('move'); nextTurn();
-        if (G.vsIA && G.turn === 1 && !G.over) scheduleIA();
-        else { selectPawn(G.pos[G.turn][0], G.pos[G.turn][1]); }
-      }
       updateWallIndicators(); draw();
-      if (isOnlineMode) enviarJogadaOnline({ type: "wall", r: r, c: c, ori: ori });
+      if (G.over) {
+        if (isOnlineMode) enviarJogadaOnline({ type: "wall", r: r, c: c, ori: ori });
+        return;
+      }
+      // JANELA DE 3s PARA DESFAZER A PAREDE: ela so passa a valer
+      // (e so e enviada ao oponente no Online) quando a contagem
+      // acaba. Movimento de peao nao tem janela, continua como era.
+      if (G.vsIA && G.turn === 1) {
+        setMode('move'); nextTurn();
+        selectPawn(G.pos[G.turn][0], G.pos[G.turn][1]);
+        updateWallIndicators(); draw();
+        return;
+      }
+      window._paredePendente = { r: r, c: c, ori: ori, turno: G.turn };
+      mostrarBotaoDesfazerParede(3);
+    }
+    function mostrarBotaoDesfazerParede(segundos) {
+      var btn = document.getElementById('btnDesfazerParede');
+      if (!btn) {
+        btn = document.createElement('button');
+        btn.id = 'btnDesfazerParede';
+        btn.style.cssText = 'display:none;margin:6px auto 0;padding:10px 18px;border-radius:12px;border:1px solid rgba(233,69,96,0.5);background:rgba(233,69,96,0.15);color:#ff8fa3;font-weight:800;font-size:13px;cursor:pointer';
+        btn.addEventListener('click', desfazerParedePendente);
+        var mc = document.getElementById('menu-container');
+        if (mc) { mc.style.flexDirection = 'column'; mc.style.alignItems = 'center'; mc.appendChild(btn); }
+        else document.body.appendChild(btn);
+      }
+      var _restam = segundos;
+      btn.textContent = 'DESFAZER (' + _restam + ')';
+      btn.style.display = 'block';
+      if (window._paredeInterval) clearInterval(window._paredeInterval);
+      if (window._paredeTimer) clearTimeout(window._paredeTimer);
+      window._paredeInterval = setInterval(function() {
+        _restam--;
+        if (_restam <= 0) { clearInterval(window._paredeInterval); return; }
+        btn.textContent = 'DESFAZER (' + _restam + ')';
+      }, 1000);
+      window._paredeTimer = setTimeout(confirmarParede, 3000);
+    }
+    function esconderBotaoDesfazerParede() {
+      if (window._paredeInterval) clearInterval(window._paredeInterval);
+      if (window._paredeTimer) clearTimeout(window._paredeTimer);
+      window._paredeInterval = null; window._paredeTimer = null;
+      var btn = document.getElementById('btnDesfazerParede');
+      if (btn) btn.style.display = 'none';
+    }
+    function confirmarParede() {
+      var pend = window._paredePendente;
+      if (!pend || !gameActive || G.over || matchFinished) { window._paredePendente = null; esconderBotaoDesfazerParede(); return; }
+      window._paredePendente = null;
+      esconderBotaoDesfazerParede();
+      setMode('move'); nextTurn();
+      if (G.vsIA && G.turn === 1 && !G.over) scheduleIA();
+      else { selectPawn(G.pos[G.turn][0], G.pos[G.turn][1]); }
+      updateWallIndicators(); draw();
+      if (isOnlineMode) enviarJogadaOnline({ type: "wall", r: pend.r, c: pend.c, ori: pend.ori });
+    }
+    function desfazerParedePendente() {
+      var pend = window._paredePendente;
+      if (!pend) return;
+      window._paredePendente = null;
+      esconderBotaoDesfazerParede();
+      var h = null;
+      for (var i = G.hist.length - 1; i >= 0; i--) {
+        if (G.hist[i].type === 'wall' && G.hist[i].r === pend.r && G.hist[i].c === pend.c && G.hist[i].ori === pend.ori) { h = G.hist.splice(i, 1)[0]; break; }
+      }
+      if (h) {
+        G.walls = h.walls.slice(); G.wallOwnerH = h.owH.slice(); G.wallOwnerV = h.owV.slice();
+        if (h.ori === 'H') G.pH = G.pH.filter(function(w){ return !(w[0] === h.r && w[1] === h.c); });
+        else G.pV = G.pV.filter(function(w){ return !(w[0] === h.r && w[1] === h.c); });
+        if (h.turn === (G.online && typeof G.meuIndice === 'number' ? G.meuIndice : 0)) seriesStats.userWalls--;
+      }
+      G.turn = pend.turno;
+      G.sel = null; G.moves = []; G.validH = []; G.validV = []; G.hoverNode = null;
+      setMode('move');
+      selectPawn(G.pos[G.turn][0], G.pos[G.turn][1]);
+      st('Parede desfeita!');
+      updateWallIndicators(); draw();
     }
     function checkWin() {
       if ((G.turn === 0 && G.pos[0][0] === WIN[0]) || (G.turn === 1 && G.pos[1][0] === WIN[1])) {
@@ -3373,7 +4541,10 @@ function getAccounts() {
       G.turn = 1 - G.turn;
       if (G.mode !== 'move') { computeValid(); st((G.mode === 'H' ? G.validH : G.validV).length + ' posições'); }
       else st(G.vsIA && G.turn === 1 ? 'IA pensando...' : ((G.turn === 0 ? G.p1Name : G.p2Name) + ': toque no peão'));
-      if (!G.vsIA) {
+      // ONLINE: placar estatico. No modo local 2P o HUD vira para
+      // quem esta jogando; no Online cada um esta no seu celular,
+      // entao girar o placar a cada turno so causava o 'giro'.
+      if (!G.vsIA && !isOnlineMode) {
         document.getElementById('game-screen').classList.toggle('p2-active', G.turn === 1);
         document.getElementById('hud-wrapper').classList.toggle('rotated', G.turn === 1);
       } else {
@@ -3407,6 +4578,7 @@ function getAccounts() {
     }
     function undo() {
       if (!gameActive || G.over || matchFinished || !G.hist.length || G.iaThinking) return;
+      if (window._paredePendente) { window._paredePendente = null; esconderBotaoDesfazerParede(); }
       var steps = G.vsIA && G.hist.length >= 2 ? 2 : 1;
       for (var s=0; s<steps; s++) {
         if (!G.hist.length) break;
@@ -3417,7 +4589,7 @@ function getAccounts() {
           G.walls = h.walls.slice(); G.wallOwnerH = h.owH.slice(); G.wallOwnerV = h.owV.slice();
           if (h.ori === 'H') G.pH = G.pH.filter(function(w){ return !(w[0] === h.r && w[1] === h.c); });
           else G.pV = G.pV.filter(function(w){ return !(w[0] === h.r && w[1] === h.c); });
-          if (h.turn === 0) seriesStats.userWalls--;
+          if (h.turn === (G.online && typeof G.meuIndice === 'number' ? G.meuIndice : 0)) seriesStats.userWalls--;
         }
       }
       G.sel = null; G.moves = []; G.hoverNode = null;
@@ -3429,7 +4601,7 @@ function getAccounts() {
       document.getElementById('win-overlay').classList.remove('show');
       document.getElementById('confetti-container').innerHTML = '';
       document.getElementById('btn-close-win').style.display = 'none';
-      G = {pos:[[8,4],[0,4]], walls:[WALLS,WALLS], turn:0, pH:[], pV:[], wallOwnerH:[], wallOwnerV:[], hist:[], over:false, sel:null, moves:[], mode:'move', validH:[], validV:[], hoverNode:null, vsIA:G.vsIA, nivelIA:G.nivelIA, iaThinking:false, p1Name:G.p1Name, p2Name:G.p2Name, online:false, salald:null};
+      G = {pos:[[8,4],[0,4]], walls:[WALLS,WALLS], turn:0, pH:[], pV:[], wallOwnerH:[], wallOwnerV:[], hist:[], over:false, sel:null, moves:[], mode:'move', validH:[], validV:[], hoverNode:null, vsIA:G.vsIA, nivelIA:G.nivelIA, iaThinking:false, p1Name:G.p1Name, p2Name:G.p2Name, online:!!(typeof isOnlineMode !== 'undefined' && isOnlineMode), salald:(typeof salaAtual !== 'undefined' ? salaAtual : null), meuIndice:G.meuIndice};
       gameActive = true; matchFinished = false; currentTime = config.time;
       positionHistory = [];
       resize();
@@ -3448,7 +4620,7 @@ function getAccounts() {
       document.getElementById('win-overlay').classList.remove('show');
       document.getElementById('confetti-container').innerHTML = '';
       document.getElementById('btn-close-win').style.display = 'none';
-      G = {pos:[[8,4],[0,4]], walls:[WALLS,WALLS], turn:0, pH:[], pV:[], wallOwnerH:[], wallOwnerV:[], hist:[], over:false, sel:null, moves:[], mode:'move', validH:[], validV:[], hoverNode:null, vsIA:G.vsIA, nivelIA:G.nivelIA, iaThinking:false, p1Name:G.p1Name, p2Name:G.p2Name, online:false, salald:null};
+      G = {pos:[[8,4],[0,4]], walls:[WALLS,WALLS], turn:0, pH:[], pV:[], wallOwnerH:[], wallOwnerV:[], hist:[], over:false, sel:null, moves:[], mode:'move', validH:[], validV:[], hoverNode:null, vsIA:G.vsIA, nivelIA:G.nivelIA, iaThinking:false, p1Name:G.p1Name, p2Name:G.p2Name, online:!!(typeof isOnlineMode !== 'undefined' && isOnlineMode), salald:(typeof salaAtual !== 'undefined' ? salaAtual : null), meuIndice:G.meuIndice};
       document.getElementById('p1-nome').textContent = G.p1Name;
       document.getElementById('nomeJ2').textContent = G.p2Name;
       document.getElementById('placar-p1').textContent = G.p1Name;
@@ -3470,6 +4642,7 @@ function getAccounts() {
     function setMode(m) {
       if (!gameActive || G.over || matchFinished) return;
       if (G.vsIA && G.turn === 1) return;
+      if (isOnlineMode && !euSouJogadorDaVez() && m !== 'move') { st('Aguarde sua vez'); return; }
       if (m !== 'move' && G.walls[G.turn] <= 0) { st('Sem paredes!'); return; }
       G.mode = m; G.sel = null; G.moves = []; G.hoverNode = null; syncBtn();
       if (m !== 'move') { computeValid(); st((m === 'H' ? G.validH : G.validV).length + ' posições'); }
@@ -3599,9 +4772,11 @@ function getAccounts() {
       document.getElementById('user-level').textContent = 'Nível ' + (stats.level || 1);
       updateRankDisplay(username);
       showScreen('mode-screen');
+      if (typeof tentarVoltarPartida === 'function') setTimeout(function() { tentarVoltarPartida(username); }, 600);
     }
     function hideAllOverlays() {
-      ['win-overlay','config-overlay','stats-overlay','profile-overlay','history-overlay','titles-overlay','inspect-overlay','skins-overlay','ranks-overlay','medals-overlay','sala-overlay'].forEach(function(id) { document.getElementById(id).classList.remove('show'); });
+      ['win-overlay','config-overlay','stats-overlay','profile-overlay','history-overlay','titles-overlay','inspect-overlay','skins-overlay','ranks-overlay','medals-overlay','sala-overlay','ranking-overlay','amigos-overlay','amigos-confirmar-overlay'].forEach(function(id) { document.getElementById(id).classList.remove('show'); });
+      if (typeof closeAmigos === 'function') closeAmigos();
       document.getElementById('confetti-container').innerHTML = '';
     }
     function resetAllGameState() {
@@ -3613,6 +4788,21 @@ function getAccounts() {
       positionHistory = [];
     }
     function goToLobby() {
+      // SAIR DA PARTIDA ONLINE: se eu sair no meio da partida,
+      // o oponente vence na hora e a sala e finalizada, para eu
+      // poder criar outra sala depois (patch-13 bloqueia sala aberta).
+      if (isOnlineMode && salaAtual && !G.over) {
+        var _salaSair = salaAtual;
+        var _temOponente = G.p2Name && G.p2Name !== 'Aguardando...' && G.p2Name !== 'Player 2';
+        if (_temOponente) {
+          var _vencSair = (G.meuIndice === 0) ? G.p2Name : G.p1Name;
+          db.collection('salas').doc(_salaSair).update({ status: 'finalizada', vencedor: _vencSair }).catch(function(){});
+        } else {
+          // Ainda esperando oponente: apaga a sala, nao ha vencedor.
+          db.collection('salas').doc(_salaSair).delete().catch(function(){});
+        }
+      }
+      if (typeof limparOnline === 'function') limparOnline();
       resetAllGameState();
       showScreen('mode-screen');
       var stats = getUserStats(currentUser);
@@ -3634,12 +4824,17 @@ function getAccounts() {
     document.getElementById('profile-close').addEventListener('click', closeProfile);
     document.getElementById('btn-close-profile').addEventListener('click', closeProfile);
     var btnLogout = document.getElementById('btn-logout');
-    if (btnLogout) btnLogout.addEventListener('click', logoutUser);
+    // SAIR chama o logoutUser ATUAL (com wrappers): o botao e ligado
+    // antes dos wrappers, entao passar `logoutUser` direto capturava
+    // a versao limpa, que nao apaga a sessao. Esta funcao procura o
+    // logoutUser na hora do clique, quando ele ja e o wrapper que
+    // apaga sessions/{uid} e libera o login na hora.
+    if (btnLogout) btnLogout.addEventListener('click', function () { limparPartidaSalva(); limparDesafioAoSair(); limparAmigosAoSair(); logoutUser(); });
     document.getElementById('profile-overlay').addEventListener('click', function(e){ if (e.target === e.currentTarget) closeProfile(); });
     document.getElementById('btn-vs-ia').addEventListener('click', function(){ prepararConfiguracao(true); });
     document.getElementById('btn-2p').addEventListener('click', function(){ prepararConfiguracao(false); });
     document.getElementById('btn-online').addEventListener('click', function() {
-      if (!currentUser) { alert('Faça login primeiro.'); return; }
+      if (!currentUser) { window.avisoJogo('Faça login primeiro.'); return; }
       document.getElementById('sala-overlay').classList.add('show');
       document.getElementById('sala-status').textContent = 'Escolha uma opção:';
       document.getElementById('sala-lista').innerHTML = '';
@@ -3648,26 +4843,495 @@ function getAccounts() {
     });
       // Handlers dos botões de sala
       document.getElementById('btn-criar-sala').addEventListener('click', function() {
-        if (!currentUser) { alert('Faça login primeiro.'); return; }
+        if (!currentUser) { window.avisoJogo('Faça login primeiro.'); return; }
         var nomeSala = (document.getElementById('sala-nome-input').value || '').trim() || currentUser;
         var senhaSala = (document.getElementById('sala-senha-input').value || '').trim();
-        criarSala(nomeSala, senhaSala);
+        // UMA SALA POR JOGADOR: se ja estou numa sala/partida,
+        // ou ja tenho uma sala aberta, nao cria outra.
+        if (window._desafioPendenteId) { cancelarDesafioPendente(true); }
+        else if (isOnlineMode && salaAtual) {
+          document.getElementById('sala-status').textContent = '❌ Você já tem uma sala aberta. Aguarde um oponente entrar.';
+          return;
+        }
+        var _nomeSala = nomeSala, _senhaSala = senhaSala;
+        db.collection('salas').where('jogador1', '==', currentUser).get().then(function(_snap) {
+          var _jaTem = false;
+          // SALA VELHA ABANDONADA: se meu ultimo sinal e de mais de
+          // 5 minutos atras (ou nao existe, sala antiga sem heartbeat)
+          // e o oponente tambem nao esta ativo, a sala e apagada e
+          // nao bloqueia mais. Sala de quem esta jogando agora
+          // continua bloqueando, como no patch-13.
+          _snap.forEach(function(_d) {
+            if (_d.id === window._desafioCanceladoId) return;
+            var _data = _d.data();
+            var _st = _data.status;
+            if (_st !== 'esperando' && _st !== 'em_andamento') return;
+            var _ls1 = _data.lastSeen1 || 0;
+            var _ls2 = _data.lastSeen2 || 0;
+            var _vivo = (Date.now() - _ls1 < 300000) || (_st === 'em_andamento' && (Date.now() - _ls2 < 30000));
+            if (_vivo) { _jaTem = true; }
+            else { db.collection('salas').doc(_d.id).delete().catch(function(){}); }
+          });
+          if (_jaTem) {
+            document.getElementById('sala-status').textContent = '❌ Você já tem uma sala aberta. Aguarde um oponente entrar.';
+            return;
+          }
+          criarSala(currentUser, _senhaSala, _nomeSala);
+        }).catch(function() {
+          criarSala(currentUser, _senhaSala, _nomeSala);
+        });
       });
       document.getElementById('btn-entrar-id').addEventListener('click', function() {
-        if (!currentUser) { alert('Faça login primeiro.'); return; }
+        if (!currentUser) { window.avisoJogo('Faça login primeiro.'); return; }
         var idSala = (document.getElementById('sala-id-input').value || '').trim();
-        if (!idSala) { alert('Digite o ID da sala.'); return; }
+        if (!idSala) { window.avisoJogo('Digite o ID da sala.'); return; }
         entrarSalaComSenha(idSala, currentUser);
       });
-    document.getElementById('btn-ranking').addEventListener('click', function(){ alert('Classificação em breve!'); });
+    document.getElementById('btn-ranking').addEventListener('click', openRanking);
     document.getElementById('btn-titulos').addEventListener('click', openTitles);
     document.getElementById('btn-medalhas').addEventListener('click', openMedals);
-    document.getElementById('btn-trofeus').addEventListener('click', function(){ alert('Troféus em breve!'); });
-    document.getElementById('btn-amigos').addEventListener('click', function(){ alert('Amigos em breve!'); });
+    document.getElementById('btn-trofeus').style.opacity='1';
+    (function(){
+      var ref=document.getElementById('btn-trofeus');
+      if(ref&&!document.getElementById('btn-arena')){
+        var card=document.createElement('div');
+        card.className='modo-btn';card.id='btn-arena';
+        card.innerHTML='<span class="icon">🏟️</span><div class="info"><div class="title">Arena</div></div><span class="arrow"></span>';
+        ref.parentNode.insertBefore(card,ref.nextSibling);
+        card.addEventListener('click',function(){abrirArena();});
+      }
+    })();
+    function desenharAbaArena(amigos){
+      var corpo=document.getElementById('amigos-arena-corpo');if(!corpo)return;
+      db.collection('config').doc('arena').get().then(function(d){
+        var a=d.exists?(d.data()||{}):{};
+        var sou1=typeof currentUser!=='undefined'&&currentUser&&a.finalista1===currentUser;
+        var sou2=typeof currentUser!=='undefined'&&currentUser&&a.finalista2===currentUser;
+        if(!sou1&&!sou2){
+          corpo.innerHTML='<div style="text-align:center;padding:14px 8px"><div style="font-size:40px">🏟️</div><div style="color:#ffd700;font-weight:bold;font-size:16px;margin:8px 0">Arena da Temporada</div><div style="color:#b8a99a;font-size:13px;line-height:1.5">Ao fim de cada temporada de 3 meses, os <b style="color:#f0e6d3">2 primeiros da Classificação</b> batalham na Arena pelo troféu, melhor de 3, com torcida ao vivo.<br><br>Cada finalista convida até <b style="color:#f0e6d3">10 amigos</b> pra arquibancada dele — é aqui, nesta aba, que a lista de convites aparece pra quem é finalista.<br><br>Não é finalista? Um dia antes da temporada acabar, <b style="color:#f0e6d3">100 jogadores</b> podem agendar presença na plateia extra pela tela da Arena.</div></div>';
+          return;
+        }
+        var minha=sou1?'torcida1':'torcida2';
+        var convidados=a[minha]||[];
+        var nomes=amigos.map(function(am){var o=outroNomeArena(am);return o;}).filter(Boolean);
+        corpo.innerHTML='<div style="color:#ffd700;font-weight:bold;margin-bottom:4px">🎟️ Seus convidados ('+convidados.length+'/10)</div><div style="color:#b8a99a;font-size:12px;margin-bottom:10px">Toca num amigo pra convidar ou tirar da tua arquibancada na final.</div>'+(nomes.length?nomes.map(function(nome){
+          var dentro=convidados.indexOf(nome)>=0;
+          return '<button data-convidar-aba="'+escHtml(nome)+'" style="display:block;width:100%;text-align:left;margin-bottom:8px;padding:12px;border-radius:10px;border:1px solid rgba(212,163,115,0.4);background:'+(dentro?'rgba(76,175,80,0.18)':'rgba(255,255,255,0.04)')+';color:#f0e6d3;cursor:pointer;font-size:15px">'+(dentro?'✅ ':'🎟️ ')+escHtml(nome)+'</button>';
+        }).join(''):'<div style="color:#b8a99a;padding:6px">Você ainda não tem amigos pra convidar.</div>');
+        corpo.querySelectorAll('[data-convidar-aba]').forEach(function(b){
+          b.onclick=function(){
+            var nome=b.getAttribute('data-convidar-aba');
+            db.collection('config').doc('arena').get().then(function(dd){
+              var aa=dd.exists?(dd.data()||{}):{};
+              var atual=(aa[minha]||[]).slice();
+              if(atual.indexOf(nome)>=0)atual=atual.filter(function(n){return n!==nome;});
+              else{
+                if(atual.length>=10){window.avisoJogo('Arquibancada cheia: máximo de 10 convidados.');return;}
+                atual.push(nome);
+              }
+              var dados={};dados[minha]=atual;
+              return db.collection('config').doc('arena').set(dados,{merge:true}).then(function(){desenharAbaArena(amigos);});
+            }).catch(function(){window.avisoJogo('Não foi possível convidar.');});
+          };
+        });
+      }).catch(function(){corpo.innerHTML='<div style="color:#b8a99a;padding:6px">Não foi possível carregar a Arena.</div>';});
+    }
+    function outroNomeArena(a){
+      var meuUid=(typeof meuUidAmigos==='function')?meuUidAmigos():null;
+      return a.de===meuUid?a.paraNome:a.deNome;
+    }
+    (function agruparLobby(){
+      var modos=document.querySelector('.modos');if(!modos||document.getElementById('lobby-grupos'))return;
+      var grupos=[
+        {nome:'🎮 Modos de Jogo',ids:['btn-online','btn-2p','btn-vs-ia','btn-arena']},
+        {nome:'👥 Social',ids:['btn-amigos','btn-chat','btn-guilda','btn-moderacao']},
+        {nome:'🏆 Conquistas e Coleção',ids:['btn-ranking','btn-trofeus','btn-titulos','btn-medalhas','btn-skins']}
+      ];
+      var salvo={};
+      try{salvo=JSON.parse(localStorage.getItem('quoridor_lobby_grupos')||'{}');}catch(e){}
+      grupos.forEach(function(g,i){
+        var cab=document.createElement('button');
+        cab.type='button';cab.className='lobby-grupo-cab';
+        if(i===0)cab.id='lobby-grupos';
+        cab.style.cssText='width:100%;display:flex;justify-content:space-between;align-items:center;background:rgba(255,215,0,0.08);border:1px solid rgba(212,163,115,0.45);color:#ffd700;border-radius:12px;padding:13px 14px;font-weight:bold;font-size:15px;cursor:pointer;margin:10px 0 8px';
+        var aberto=salvo[g.nome]!==undefined?!!salvo[g.nome]:i===0;
+        var corpo=document.createElement('div');
+        corpo.style.display=aberto?'block':'none';
+        cab.innerHTML='<span>'+g.nome+'</span><span>'+(aberto?'🔼':'🔽')+'</span>';
+        cab.onclick=function(){
+          aberto=!aberto;
+          corpo.style.display=aberto?'block':'none';
+          cab.innerHTML='<span>'+g.nome+'</span><span>'+(aberto?'🔼':'🔽')+'</span>';
+          salvo[g.nome]=aberto;
+          try{localStorage.setItem('quoridor_lobby_grupos',JSON.stringify(salvo));}catch(e){}
+        };
+        modos.appendChild(cab);modos.appendChild(corpo);
+        g.ids.forEach(function(id){
+          var el=document.getElementById(id);
+          if(el)corpo.appendChild(el);
+        });
+      });
+    })();
+    function abrirVisaoAerea(salaId,arena){
+      var ov=document.getElementById('visao-aerea-overlay');
+      if(!ov){
+        ov=document.createElement('div');ov.id='visao-aerea-overlay';
+        ov.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,0.88);z-index:9999;display:none;align-items:center;justify-content:center;padding:16px';
+        ov.innerHTML='<div style="width:100%;max-width:400px;background:#1a1410;border:2px solid rgba(212,163,115,0.55);border-radius:16px;padding:16px;color:#f0e6d3;text-align:center"><div id="visao-aerea-titulo" style="font-weight:bold;color:#ffd700;margin-bottom:4px">🏟️ Final ao vivo</div><div id="visao-aerea-olho" style="color:#b8a99a;font-size:13px;margin-bottom:10px">👁️</div><canvas id="visao-aerea-canvas" width="360" height="360" style="width:100%;max-width:360px;background:#241a12;border-radius:12px"></canvas><button id="visao-aerea-fechar" style="width:100%;margin-top:14px;padding:11px;border-radius:10px;border:1px solid rgba(212,163,115,0.5);background:transparent;color:#f0e6d3;font-weight:800;cursor:pointer">Fechar</button></div>';
+        document.body.appendChild(ov);
+        document.getElementById('visao-aerea-fechar').onclick=function(){
+          ov.style.display='none';
+          if(window._visaoAereaOff){window._visaoAereaOff();window._visaoAereaOff=null;}
+        };
+      }
+      ov.style.display='flex';
+      var total=(arena.torcida1||[]).length+(arena.torcida2||[]).length+(arena.plateia||[]).length;
+      document.getElementById('visao-aerea-olho').textContent='👁️ '+total+'/120 espectadores';
+      if(window._visaoAereaOff)window._visaoAereaOff();
+      window._visaoAereaOff=db.collection('salas').doc(salaId).onSnapshot(function(d){
+        var v=d.exists?(d.data()||{}):{};
+        var placar=v.placar||[0,0];
+        document.getElementById('visao-aerea-titulo').textContent='🏟️ '+(v.jogador1||arena.finalista1)+' '+(placar[0]||0)+' × '+(placar[1]||0)+' '+(v.jogador2||arena.finalista2)+' • rodada '+(v.rodada||1)+' de 3';
+        desenharVisaoAerea(v);
+      },function(){});
+    }
+    function desenharVisaoAerea(v){
+      var cv=document.getElementById('visao-aerea-canvas');if(!cv)return;
+      var ctx=cv.getContext('2d');var W=360,cel=W/9;
+      ctx.clearRect(0,0,W,W);
+      ctx.fillStyle='#241a12';ctx.fillRect(0,0,W,W);
+      for(var r=0;r<9;r++)for(var c=0;c<9;c++){
+        ctx.fillStyle=(r+c)%2?'#2e2117':'#3a2a1c';
+        ctx.fillRect(c*cel+2,r*cel+2,cel-4,cel-4);
+      }
+      ctx.fillStyle='#d4a373';
+      (v.paredesH||[]).forEach(function(w){
+        var r=(w&&typeof w.r==='number')?w.r:(Array.isArray(w)?w[0]:-1);
+        var c=(w&&typeof w.c==='number')?w.c:(Array.isArray(w)?w[1]:-1);
+        if(r>=0&&c>=0)ctx.fillRect(c*cel,(r+1)*cel-4,cel*2,8);
+      });
+      (v.paredesV||[]).forEach(function(w){
+        var r=(w&&typeof w.r==='number')?w.r:(Array.isArray(w)?w[0]:-1);
+        var c=(w&&typeof w.c==='number')?w.c:(Array.isArray(w)?w[1]:-1);
+        if(r>=0&&c>=0)ctx.fillRect((c+1)*cel-4,r*cel,8,cel*2);
+      });
+      var pos=v.posicoes||[{r:8,c:4},{r:0,c:4}];
+      var cores=['#ffd700','#e53935'];
+      pos.slice(0,2).forEach(function(p,i){
+        var r=(p&&typeof p.r==='number')?p.r:(Array.isArray(p)?p[0]:8);
+        var c=(p&&typeof p.c==='number')?p.c:(Array.isArray(p)?p[1]:4);
+        ctx.beginPath();
+        ctx.arc(c*cel+cel/2,r*cel+cel/2,cel*0.34,0,Math.PI*2);
+        ctx.fillStyle=cores[i];ctx.fill();
+        ctx.strokeStyle='#1a1410';ctx.lineWidth=3;ctx.stroke();
+      });
+    }
+    function abrirArena(){
+      var ov=document.getElementById('arena-overlay');
+      if(!ov){
+        ov=document.createElement('div');ov.id='arena-overlay';
+        ov.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,0.8);display:none;align-items:center;justify-content:center;z-index:9998;padding:16px;box-sizing:border-box';
+        ov.innerHTML='<div style="background:#1a1410;border:1px solid #d4a373;border-radius:16px;max-width:420px;width:100%;max-height:85vh;display:flex;flex-direction:column;padding:18px;box-sizing:border-box"><div style="display:flex;align-items:center;justify-content:space-between"><div style="color:#ffd700;font-weight:bold;font-size:18px">🏟️ Arena</div><button id="arena-fechar" style="background:none;border:none;color:#f0e6d3;font-size:20px;cursor:pointer">✕</button></div><div id="arena-corpo" style="overflow-y:auto;color:#f0e6d3"></div></div>';
+        document.body.appendChild(ov);
+        document.getElementById('arena-fechar').onclick=function(){ov.style.display='none';};
+        ov.addEventListener('click',function(e){if(e.target===ov)ov.style.display='none';});
+      }
+      var corpo=document.getElementById('arena-corpo');
+      corpo.innerHTML='<div style="color:#b8a99a;padding:12px;text-align:center">Carregando finalistas...</div>';
+      ov.style.display='flex';
+      window._temporada=null;
+      db.collection('config').doc('arena').get().then(function(d){
+        var a=d.exists?(d.data()||{}):{};
+        window._arenaTorcida={torcida1:a.torcida1||[],torcida2:a.torcida2||[]};
+      }).catch(function(){});
+      db.collection('config').doc('temporada').get().then(function(d){
+        if(d.exists){window._temporada=d.data()||{};return null;}
+        var agora=Date.now();
+        var nova={numero:1,inicio:agora,fim:agora+90*86400000};
+        return db.collection('config').doc('temporada').set(nova).then(function(){window._temporada=nova;});
+      }).catch(function(){});
+      db.collection('users').get().then(function(s){
+        var lista=[];
+        s.forEach(function(d){var u=d.data()||{};var st=u.stats||{};if(u.username)lista.push({n:u.username,e:st.rankPoints||0,v:st.wins||0});});
+        lista.sort(function(a,b){return (b.e-a.e)||(b.v-a.v)||a.n.localeCompare(b.n);});
+        var f1=lista[0],f2=lista[1],terceiro=lista[2];
+        var _t=window._temporada;
+        if(_t&&_t.fim&&Date.now()>=_t.fim&&f1&&f2){
+          db.collection('config').doc('arena').get().then(function(d){
+            var atual=d.exists?(d.data()||{}):{};
+            if(atual.temporada===_t.numero)return;
+            db.collection('config').doc('arena').set({
+              temporada:_t.numero,
+              finalista1:f1.n,finalista2:f2.n,
+              terceiro:terceiro?terceiro.n:'',
+              tituloTerceiro:'Lenda da Temporada '+_t.numero,
+              status:'aguardando_horario',
+              placar:[0,0],criadoEm:Date.now()
+            }).catch(function(){});
+          }).catch(function(){});
+        }
+        var torcida=window._arenaTorcida||{torcida1:[],torcida2:[]};
+        function lado(f,medalha,qual){
+          var lista=torcida[qual]||[];
+          var euTorcendo=typeof currentUser!=='undefined'&&currentUser&&lista.indexOf(currentUser)>=0;
+          return '<div style="flex:1;text-align:center;background:rgba(255,215,0,0.07);border:1px solid rgba(255,215,0,0.4);border-radius:14px;padding:14px 8px"><div style="font-size:30px">'+medalha+'</div><div style="font-weight:bold;font-size:16px;margin-top:4px">'+(f?escHtml(f.n):'—')+'</div><div style="color:#ffd700;font-size:13px">'+(f?Math.round(f.e)+' ELO':'')+'</div><div style="color:#b8a99a;font-size:11px;margin-top:6px">👥 torcida '+lista.length+'/10</div>'+(f?'<button data-torcer="'+qual+'" style="margin-top:8px;background:'+(euTorcendo?'#4caf50':'#ffd700')+';border:none;color:#1a1410;border-radius:10px;padding:8px 12px;font-weight:bold;cursor:pointer">'+(euTorcendo?'✅ Torcendo':'📣 Torcer')+'</button>':'')+'</div>';
+        }
+        corpo.innerHTML=
+          '<div style="color:#b8a99a;font-size:13px;text-align:center;margin:6px 0 14px">Final da temporada: os 2 primeiros da Classificação batalham pelo troféu, melhor de 3, com torcida ao vivo.</div>'+
+          '<div style="display:flex;gap:10px;align-items:stretch">'+lado(f1,'🥇','torcida1')+'<div style="align-self:center;color:#ffd700;font-weight:bold;font-size:18px">×</div>'+lado(f2,'🥈','torcida2')+'</div>'+
+          (terceiro?'<div style="text-align:center;color:#b8a99a;font-size:13px;margin-top:14px">🥉 '+escHtml(terceiro.n)+' — título único do 3º lugar</div>':'')+
+          '<div style="text-align:center;color:#b8a99a;font-size:12px;margin-top:16px">'+(function(){var t=window._temporada;if(!t||!t.fim)return '⏳ Temporada de 3 meses. O horário da final é combinado pelos dois finalistas.';var falta=t.fim-Date.now();if(falta<=0)return '🏁 Temporada encerrada! Finalistas convocados pra Arena.';var dias=Math.floor(falta/86400000),horas=Math.floor(falta%86400000/3600000);return '⏳ Temporada '+(t.numero||1)+' termina em '+(dias>0?dias+'d ':'')+horas+'h. O horário da final é combinado pelos dois finalistas.';})()+'</div>';
+        var souFinalista=typeof currentUser!=='undefined'&&currentUser&&f1&&f2&&(currentUser===f1.n||currentUser===f2.n);
+        if(souFinalista){
+          var oponente=currentUser===f1.n?f2.n:f1.n;
+          var btnFinal=document.createElement('button');
+          btnFinal.textContent='⚔️ Iniciar final contra '+oponente;
+          btnFinal.style.cssText='width:100%;margin-top:16px;background:#ffd700;border:none;color:#1a1410;border-radius:12px;padding:14px;font-weight:bold;font-size:15px;cursor:pointer';
+          btnFinal.onclick=function(){
+            document.getElementById('arena-overlay').style.display='none';
+            desafiarJogador(oponente);
+          };
+          corpo.appendChild(btnFinal);
+        }
+        var btnAssistir=document.createElement('button');
+        var _t2=window._temporada;
+        var _abreAgendamento=_t2&&_t2.fim?_t2.fim-86400000:0;
+        var _agendamentoAberto=_abreAgendamento&&Date.now()>=_abreAgendamento;
+        btnAssistir.textContent=_agendamentoAberto?'🎟️ Agendar presença na plateia (100 lugares)':'🔒 Agendamento abre '+(_abreAgendamento?new Date(_abreAgendamento).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'em breve');
+        btnAssistir.style.opacity=_agendamentoAberto?'1':'0.45';
+        btnAssistir.style.cssText='width:100%;margin-top:12px;background:rgba(255,215,0,0.12);border:1px solid #d4a373;color:#ffd700;border-radius:12px;padding:13px;font-weight:bold;font-size:15px;cursor:pointer';
+        btnAssistir.onclick=function(){
+          if(_agendamentoAberto){
+            if(typeof currentUser==='undefined'||!currentUser){window.avisoJogo('Entre na sua conta pra agendar.');return;}
+            db.collection('config').doc('arena').get().then(function(d){
+              var a=d.exists?(d.data()||{}):{};
+              var plateia=(a.plateia||[]).slice();
+              if(plateia.indexOf(currentUser)>=0){window.avisoJogo('✅ Presença já agendada! Teu lugar na plateia está garantido.');return;}
+              if(plateia.length>=100){window.avisoJogo('Plateia lotada: os 100 lugares já foram agendados.');return;}
+              plateia.push(currentUser);
+              return db.collection('config').doc('arena').set({plateia:plateia},{merge:true}).then(function(){
+                window.avisoJogo('✅ Presença agendada! Lugar '+(plateia.length)+'/100 da plateia é teu.');
+              });
+            }).catch(function(){window.avisoJogo('Não foi possível agendar.');});
+            return;
+          }
+          if(_abreAgendamento&&Date.now()<_abreAgendamento){
+            window.avisoJogo('🎟️ O agendamento da plateia abre em '+new Date(_abreAgendamento).toLocaleString('pt-BR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})+'. São só 100 lugares!');
+            return;
+          }
+          btnAssistir.disabled=true;btnAssistir.textContent='⏳ Procurando a final...';
+          db.collection('salas').where('status','==','em_andamento').get().then(function(s){
+            var sala=null;
+            s.forEach(function(d){var v=d.data()||{};var nomes=[v.jogador1,v.jogador2];if(f1&&f2&&nomes.indexOf(f1.n)>=0&&nomes.indexOf(f2.n)>=0)sala=v;});
+            if(!sala){window.avisoJogo('A final ainda não começou.');btnAssistir.disabled=false;btnAssistir.textContent='👀 Assistir a final ao vivo';return;}
+            var placar=sala.placar||[0,0];
+            window.avisoJogo('🏟️ Final ao vivo: '+f1.n+' '+(placar[0]||0)+' × '+(placar[1]||0)+' '+f2.n+' — rodada '+(sala.rodada||1)+' de 3.');
+            btnAssistir.disabled=false;btnAssistir.textContent='👀 Assistir a final ao vivo';
+          }).catch(function(){window.avisoJogo('Não foi possível procurar a final.');btnAssistir.disabled=false;btnAssistir.textContent='👀 Assistir a final ao vivo';});
+        };
+        corpo.appendChild(btnAssistir);
+        var btnAoVivo=document.createElement('button');
+        btnAoVivo.textContent='👀 Assistir a final ao vivo';
+        btnAoVivo.style.cssText='width:100%;margin-top:12px;background:#ffd700;border:none;color:#1a1410;border-radius:12px;padding:13px;font-weight:bold;font-size:15px;cursor:pointer';
+        btnAoVivo.onclick=function(){
+          if(typeof currentUser==='undefined'||!currentUser){window.avisoJogo('Entre na sua conta pra assistir.');return;}
+          db.collection('config').doc('arena').get().then(function(d){
+            var a=d.exists?(d.data()||{}):{};
+            var temLugar=(a.torcida1||[]).indexOf(currentUser)>=0||(a.torcida2||[]).indexOf(currentUser)>=0||(a.plateia||[]).indexOf(currentUser)>=0||currentUser===a.finalista1||currentUser===a.finalista2;
+            if(!temLugar){window.avisoJogo('🚫 Só quem tem lugar garantido assiste a final: convidados da arquibancada e agendados da plateia.');return;}
+            db.collection('salas').where('status','==','em_andamento').get().then(function(s){
+              var sala=null,salaId=null;
+              s.forEach(function(doc){var v=doc.data()||{};var nomes=[v.jogador1,v.jogador2];if(a.finalista1&&a.finalista2&&nomes.indexOf(a.finalista1)>=0&&nomes.indexOf(a.finalista2)>=0){sala=v;salaId=doc.id;}});
+              if(!sala){window.avisoJogo('🏟️ Teu lugar está garantido! A final ainda não começou.');return;}
+              abrirVisaoAerea(salaId,a);
+            }).catch(function(){window.avisoJogo('Não foi possível procurar a final.');});
+          }).catch(function(){window.avisoJogo('Não foi possível conferir teu lugar.');});
+        };
+        corpo.appendChild(btnAoVivo);
+        db.collection('config').doc('arena').get().then(function(d){
+          var a=d.exists?(d.data()||{}):{};
+          var total=(a.torcida1||[]).length+(a.torcida2||[]).length+(a.plateia||[]).length;
+          if(a.status==='encerrada'&&a.campeao){
+            var _tAtual=window._temporada||{};
+            if(_tAtual.numero===a.temporada){
+              var _nova={numero:a.temporada+1,inicio:Date.now(),fim:Date.now()+90*86400000};
+              db.collection('config').doc('temporada').set(_nova).then(function(){
+                window._temporada=_nova;
+                return db.collection('config').doc('arena').set({temporada:_nova.numero,finalista1:null,finalista2:null,terceiro:null,tituloTerceiro:null,campeao:null,status:'aguardando_fim',placar:[0,0],torcida1:[],torcida2:[],plateia:[]},{merge:true});
+              }).then(function(){
+                window.avisoJogo('🏟️ Temporada '+_nova.numero+' começou! ELO zerado pra todo mundo.');
+              }).catch(function(){});
+            }
+          }
+          (function(){
+            var _stV=getStats();var _num=(window._temporada||{}).numero;
+            if(_num&&_stV.temporadaAtual!==_num){
+              var _primeira=_stV.temporadaAtual==null;
+              _stV.temporadaAtual=_num;
+              if(!_primeira)_stV.rankPoints=0;
+              if(typeof saveStats==='function')saveStats(_stV);
+            }
+          })();
+          if(a.terceiro&&a.terceiro===currentUser&&a.tituloTerceiro){
+          var _st3=getStats();
+          if(_st3.tituloArena!==a.tituloTerceiro){
+            _st3.tituloArena=a.tituloTerceiro;
+            _st3.equippedTitle=a.tituloTerceiro;
+            if(typeof saveStats==='function')saveStats(_st3);
+            window.avisoJogo('🥉 Tu ficaste em 3º na temporada! Título recebido: '+a.tituloTerceiro);
+          }
+        }
+          var olho=document.createElement('div');
+          olho.style.cssText='text-align:center;color:#b8a99a;font-size:13px;margin-top:10px';
+          olho.textContent='👁️ '+total+'/120 espectadores com lugar garantido';
+          corpo.appendChild(olho);
+          function miniCards(titulo,lista){
+            if(!lista.length)return '';
+            return '<div style="margin-top:14px;text-align:left"><div style="color:#ffd700;font-weight:bold;font-size:13px;margin-bottom:8px">🎟️ '+titulo+' ('+lista.length+'/10)</div><div style="display:flex;flex-wrap:wrap;gap:8px">'+lista.map(function(nome){
+              return '<div style="background:rgba(255,215,0,0.08);border:1px solid rgba(212,163,115,0.45);border-radius:10px;padding:8px 10px;font-size:13px;color:#f0e6d3">👤 '+escHtml(nome)+'</div>';
+            }).join('')+'</div></div>';
+          }
+          var arquibancada=document.createElement('div');
+          arquibancada.innerHTML=miniCards('Convidados do 1º',a.torcida1||[])+miniCards('Convidados do 2º',a.torcida2||[]);
+          corpo.appendChild(arquibancada);
+        }).catch(function(){});
+        if(souFinalista){
+          var minhaTorcida=currentUser===f1.n?'torcida1':'torcida2';
+          var btnConvidar=document.createElement('button');
+          btnConvidar.textContent='🎟️ Convidar amigos pra final ('+((torcida[minhaTorcida]||[]).length)+'/10)';
+          btnConvidar.style.cssText='width:100%;margin-top:12px;background:rgba(255,215,0,0.12);border:1px solid #d4a373;color:#ffd700;border-radius:12px;padding:13px;font-weight:bold;font-size:15px;cursor:pointer';
+          btnConvidar.onclick=function(){
+            var meuUid=(typeof meuUidAmigos==='function')?meuUidAmigos():null;
+            if(!meuUid){window.avisoJogo('Entre na sua conta.');return;}
+            db.collection('amizades').where('membros','array-contains',meuUid).get().then(function(s){
+              var amigos=[];
+              s.forEach(function(d){var a=d.data()||{};if(a.status==='aceita')amigos.push(a.de===meuUid?a.paraNome:a.deNome);});
+              if(!amigos.length){window.avisoJogo('Você ainda não tem amigos pra convidar.');return;}
+              var lista=document.createElement('div');
+              lista.style.cssText='margin-top:12px';
+              lista.innerHTML='<div style="color:#b8a99a;font-size:13px;margin-bottom:8px">Toca num amigo pra convidar ou tirar da arquibancada:</div>'+amigos.map(function(nome){
+                var dentro=(torcida[minhaTorcida]||[]).indexOf(nome)>=0;
+                return '<button data-convidar="'+escHtml(nome)+'" style="display:block;width:100%;text-align:left;margin-bottom:8px;padding:12px;border-radius:10px;border:1px solid rgba(212,163,115,0.4);background:'+(dentro?'rgba(76,175,80,0.18)':'rgba(255,255,255,0.04)')+';color:#f0e6d3;cursor:pointer;font-size:15px">'+(dentro?'✅ ':'🎟️ ')+escHtml(nome)+'</button>';
+              }).join('');
+              corpo.appendChild(lista);
+              lista.querySelectorAll('[data-convidar]').forEach(function(b){
+                b.onclick=function(){
+                  var nome=b.getAttribute('data-convidar');
+                  db.collection('config').doc('arena').get().then(function(d){
+                    var a=d.exists?(d.data()||{}):{};
+                    var atual=(a[minhaTorcida]||[]).slice();
+                    if(atual.indexOf(nome)>=0)atual=atual.filter(function(n){return n!==nome;});
+                    else{
+                      if(atual.length>=10){window.avisoJogo('Arquibancada cheia: máximo de 10 convidados.');return;}
+                      atual.push(nome);
+                    }
+                    var dados={};dados[minhaTorcida]=atual;
+                    return db.collection('config').doc('arena').set(dados,{merge:true}).then(function(){
+                      window._arenaTorcida=window._arenaTorcida||{torcida1:[],torcida2:[]};
+                      window._arenaTorcida[minhaTorcida]=atual;
+                      abrirArena();
+                    });
+                  }).catch(function(){window.avisoJogo('Não foi possível convidar.');});
+                };
+              });
+            }).catch(function(){window.avisoJogo('Não foi possível carregar seus amigos.');});
+          };
+          corpo.appendChild(btnConvidar);
+        }
+        corpo.querySelectorAll('[data-torcer]').forEach(function(btn){
+          btn.onclick=function(){
+            if(typeof currentUser==='undefined'||!currentUser){window.avisoJogo('Entre na sua conta pra torcer.');return;}
+            var qual=btn.getAttribute('data-torcer');
+            var outro=qual==='torcida1'?'torcida2':'torcida1';
+            db.collection('config').doc('arena').get().then(function(d){
+              var a=d.exists?(d.data()||{}):{};
+              var lista=(a[qual]||[]),listaOutro=(a[outro]||[]);
+              if(lista.indexOf(currentUser)>=0){window.avisoJogo('📣 Você já está torcendo por ele! Teu lugar na arquibancada está garantido.');return;}
+              if(listaOutro.indexOf(currentUser)>=0){window.avisoJogo('🚫 Você foi convidado pelo outro finalista. Só pode torcer por quem te convidou.');return;}
+              window.avisoJogo('🚫 Só convidados dos finalistas podem torcer na arquibancada. Agenda um lugar na plateia pra assistir!');
+            }).catch(function(){window.avisoJogo('Não foi possível conferir a torcida.');});
+          };
+        });
+      }).catch(function(){corpo.innerHTML='<div style="color:#b8a99a;padding:12px;text-align:center">Não foi possível carregar a Arena.</div>';});
+    }
+    document.getElementById('btn-trofeus').addEventListener('click', function(){ abrirTrofeus(); });
+    function abrirTrofeus(){
+      var s=(typeof getStats==='function')?getStats():{};
+      var finaisVencidas=Array.isArray(s.trofeusArena)?s.trofeusArena.length:0;
+      var finaisDisputadas=s.finaisArena||finaisVencidas;
+      var trofeus=[
+        ['🏟️','Estreante da Arena','Dispute 1 final da Arena',finaisDisputadas>=1,finaisDisputadas+'/1'],
+        ['🏆','Campeão','Vença 1 final da Arena',finaisVencidas>=1,finaisVencidas+'/1'],
+        ['🥉','Tricampeão','Vença 3 finais da Arena',finaisVencidas>=3,finaisVencidas+'/3'],
+        ['🥈','Pentacampeão','Vença 5 finais da Arena',finaisVencidas>=5,finaisVencidas+'/5'],
+        ['🥇','Lenda da Arena','Vença 10 finais da Arena',finaisVencidas>=10,finaisVencidas+'/10'],
+        ['👑','Rei da Arena','Vença 20 finais da Arena',finaisVencidas>=20,finaisVencidas+'/20'],
+        ['⚔️','Gladiador','Dispute 5 finais da Arena',finaisDisputadas>=5,finaisDisputadas+'/5'],
+        ['🔥','Veterano da Arena','Dispute 10 finais da Arena',finaisDisputadas>=10,finaisDisputadas+'/10'],
+        ['💎','Imortal da Arena','Vença 30 finais da Arena',finaisVencidas>=30,finaisVencidas+'/30'],
+        ['🌟','Eterno Finalista','Dispute 20 finais da Arena',finaisDisputadas>=20,finaisDisputadas+'/20']
+      ];
+      var ganhos=trofeus.filter(function(t){return t[3];}).length;
+      var ov=document.getElementById('trofeus-overlay');
+      if(!ov){
+        ov=document.createElement('div');ov.id='trofeus-overlay';
+        ov.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,0.75);display:none;align-items:center;justify-content:center;z-index:9998;padding:16px;box-sizing:border-box';
+        ov.innerHTML='<div style="background:#1a1410;border:1px solid #d4a373;border-radius:16px;max-width:420px;width:100%;max-height:85vh;display:flex;flex-direction:column;padding:18px;box-sizing:border-box"><div style="display:flex;align-items:center;justify-content:space-between"><div style="color:#ffd700;font-weight:bold;font-size:18px">🏆 Troféus</div><button id="trofeus-fechar" style="background:none;border:none;color:#f0e6d3;font-size:20px;cursor:pointer">✕</button></div><div id="trofeus-sub" style="color:#b8a99a;font-size:13px;margin:4px 0 12px"></div><div id="trofeus-lista" style="overflow-y:auto"></div></div>';
+        document.body.appendChild(ov);
+        document.getElementById('trofeus-fechar').onclick=function(){ov.style.display='none';};
+        ov.addEventListener('click',function(e){if(e.target===ov)ov.style.display='none';});
+      }
+      document.getElementById('trofeus-sub').textContent=ganhos+' de '+trofeus.length+' conquistas desbloqueadas';
+      var trofeusArena=Array.isArray(s.trofeusArena)?s.trofeusArena:[];
+      var htmlArena='<div style="margin-bottom:16px"><div style="color:#ffd700;font-weight:bold;font-size:15px;margin-bottom:8px">🏟️ Troféus da Arena</div>'+(trofeusArena.length?'<div style="display:flex;flex-wrap:wrap;gap:10px">'+trofeusArena.map(function(temp){
+        return '<button data-trofeu-arena="'+temp+'" style="background:rgba(255,215,0,0.12);border:2px solid #ffd700;border-radius:14px;padding:12px 14px;font-size:34px;cursor:pointer">🏆</button>';
+      }).join('')+'</div><div style="color:#b8a99a;font-size:12px;margin-top:8px">Toca num troféu pra ver a temporada.</div>':'<div style="color:#b8a99a;font-size:13px">Nenhum troféu da Arena ainda. Vença a final da temporada pra conquistar o primeiro!</div>')+'</div><div style="color:#ffd700;font-weight:bold;font-size:15px;margin-bottom:8px">🎖️ Conquistas da Arena</div>';
+      document.getElementById('trofeus-lista').innerHTML=htmlArena+trofeus.map(function(t){
+        var equipada=s.conquistaEquipada===t[1];
+        return '<div style="display:flex;align-items:center;gap:12px;padding:10px 12px;margin-bottom:8px;border-radius:12px;border:1px solid '+(t[3]?'rgba(255,215,0,0.55)':'rgba(212,163,115,0.2)')+';background:'+(t[3]?'rgba(255,215,0,0.08)':'rgba(255,255,255,0.02)')+';opacity:'+(t[3]?'1':'0.55')+'"><div style="font-size:28px">'+(t[3]?t[0]:'🔒')+'</div><div style="flex:1"><div style="color:#f0e6d3;font-weight:bold;font-size:15px">'+t[1]+'</div><div style="color:#b8a99a;font-size:12px">'+t[2]+'</div></div>'+(t[3]?'<button data-equipar-conquista="'+t[1]+'" style="background:'+(equipada?'#4caf50':'#ffd700')+';border:none;color:#1a1410;border-radius:9px;padding:8px 10px;font-weight:bold;font-size:12px;cursor:pointer">'+(equipada?'✅ Usando':'Usar')+'</button>':'<div style="color:#b8a99a;font-size:12px;font-weight:bold">'+t[4]+'</div>')+'</div>';
+      }).join('');
+      document.querySelectorAll('[data-equipar-conquista]').forEach(function(b){
+        b.onclick=function(){
+          var nome=b.getAttribute('data-equipar-conquista');
+          var st=(typeof getStats==='function')?getStats():{};
+          st.conquistaEquipada=nome;
+          st.equippedTitle=nome;
+          if(typeof saveStats==='function')saveStats(st);
+          window.avisoJogo('🎖️ Conquista equipada: '+nome+'. Ela aparece no teu perfil!');
+          abrirTrofeus();
+        };
+      });
+      document.querySelectorAll('[data-trofeu-arena]').forEach(function(b){
+        b.onclick=function(){window.avisoJogo('🏆 Campeão da Arena — Temporada '+b.getAttribute('data-trofeu-arena'));};
+      });
+      ov.style.display='flex';
+    }
+    document.getElementById('btn-amigos').addEventListener('click', openAmigos);
+    document.getElementById('amigos-close').addEventListener('click', closeAmigos);
+    document.getElementById('btn-close-amigos').addEventListener('click', closeAmigos);
+    document.getElementById('amigos-list').addEventListener('click', acaoAmigos);
+    (function(){
+      var abas=document.querySelector('.amigos-abas');
+      if(abas&&!document.querySelector('[data-amigos-aba="arena"]')){
+        var b=document.createElement('button');
+        b.className='amigos-aba';b.setAttribute('data-amigos-aba','arena');b.textContent='🏟️ Arena';
+        abas.appendChild(b);
+      }
+    })();
+    document.querySelectorAll('.amigos-aba').forEach(function(b){b.addEventListener('click',function(){window._amigosAba=b.getAttribute('data-amigos-aba');window._amigosForcar=true;renderAmigos();});});
+    document.getElementById('amigos-busca').addEventListener('input', function(){clearTimeout(window._amigosBuscaTimer);window._amigosBuscaTimer=setTimeout(buscarAmigo,300);});
+    document.getElementById('amigos-busca-resultado').addEventListener('click', function(ev){var b=ev.target.closest('[data-adicionar]');if(!b)return;pedirAmizade(b.getAttribute('data-adicionar'),b);setTimeout(renderAmigos,800);});
     document.getElementById('btn-skins').addEventListener('click', openSkins);
     document.getElementById('titles-close').addEventListener('click', closeTitles);
     document.getElementById('btn-close-titles').addEventListener('click', closeTitles);
     document.getElementById('titles-overlay').addEventListener('click', function(e){ if (e.target === e.currentTarget) closeTitles(); });
+    document.getElementById('ranking-close').addEventListener('click', closeRanking);
+    document.querySelectorAll('.ranking-aba').forEach(function(b){b.addEventListener('click',function(){mudarOrdemRanking(b.getAttribute('data-ordem'));});});
+    document.getElementById('ranking-busca').addEventListener('input',function(e){clearTimeout(window.rankingBuscaTimer);window.rankingBuscaTimer=setTimeout(function(){window.rankingBusca=e.target.value.trim();renderRanking();},300);});
+    document.getElementById('ranking-overlay').addEventListener('click',function(e){var el=e.target.closest?e.target.closest('[data-nome]'):null;if(el)openInspectRanking(el.getAttribute('data-nome'));});
+    document.getElementById('ranking-filtro-patente').addEventListener('change',function(e){window.rankingFiltroPatente=e.target.value;renderRanking();});
+    document.getElementById('btn-close-ranking').addEventListener('click', closeRanking);
+    document.getElementById('ranking-overlay').addEventListener('click', function(e){ if (e.target === e.currentTarget) closeRanking(); });
     document.getElementById('medals-close').addEventListener('click', closeMedals);
     document.getElementById('btn-close-medals').addEventListener('click', closeMedals);
     document.getElementById('medals-overlay').addEventListener('click', function(e){ if (e.target === e.currentTarget) closeMedals(); });
@@ -3694,13 +5358,13 @@ function getAccounts() {
     });
 
     function prepararConfiguracao(vsIA) {
+      recusarDesafiosRecebidos('em_partida');
+      cancelarDesafioPendente(true);
       resetAllGameState();
       isOnlineMode = false;
       salaAtual = null;
       if (salaUnsubscribe) { salaUnsubscribe(); salaUnsubscribe = null; }
-      if (filaUnsubscribe) { filaUnsubscribe(); filaUnsubscribe = null; }
       if (listaSalasUnsubscribe) { listaSalasUnsubscribe(); listaSalasUnsubscribe = null; }
-      jogadorNaFila = false;
       G.vsIA = vsIA;
       G.p1Name = currentUser || 'Player 1';
       G.p2Name = vsIA ? ('IA (' + (G.nivelIA || 'medio').toUpperCase() + ')') : 'Player 2';
@@ -3715,7 +5379,10 @@ function getAccounts() {
       showConfig();
     }
     document.getElementById('btnBackMenu').addEventListener('click', function() {
-      if (G.over || confirm('Sair da partida atual?')) goToLobby();
+      if (G.over) { goToLobby(); return; }
+      if (typeof isOnlineMode !== 'undefined' && isOnlineMode && salaAtual && G.p2Name && G.p2Name !== 'Aguardando...' && G.p2Name !== 'Player 2' && typeof desistirPartida === 'function') { desistirPartida(); return; }
+      if (typeof window.confirmarAcaoJogo === 'function') window.confirmarAcaoJogo('Sair da partida?', 'A partida atual será encerrada.', 'Sair', goToLobby);
+      else if (confirm('Sair da partida atual?')) goToLobby();
     });
 
     document.querySelectorAll('#time-options button').forEach(function(btn) {
@@ -3800,12 +5467,102 @@ function getAccounts() {
     document.getElementById('btnV2').addEventListener('click', function(){ setMode(G.mode === 'V' ? 'move' : 'V'); });
 
     function updateUndoButtonVisibility() {
+      var _online = (typeof isOnlineMode !== 'undefined' && isOnlineMode);
       var btnUndo = document.getElementById('btnUndo');
-      if (btnUndo) btnUndo.style.display = G.vsIA ? 'none' : 'block';
+      if (btnUndo) btnUndo.style.display = _online ? 'none' : (G.vsIA ? 'none' : 'block');
       var _bDes = document.getElementById('btnDesistir');
-      if (_bDes) _bDes.style.display = isOnlineMode ? 'block' : 'none';
-      var _bDes = document.getElementById('btnDesistir');
-      if (_bDes) _bDes.style.display = isOnlineMode ? 'block' : 'none';
+      if (_bDes) _bDes.style.display = (_online || G.vsIA) ? 'block' : 'none';
+      // MENU ONLINE: so DESISTIR e EMOTE. DESFAZER e NOVO
+      // dessincronizam a partida online; ESTAT e MENU saem.
+      var _btnReset = document.getElementById('btnReset');
+      if (_btnReset) _btnReset.style.display = (_online || G.vsIA) ? 'none' : '';
+      var _btnStats = document.getElementById('btnStats');
+      if (_btnStats) _btnStats.style.display = (_online || G.vsIA) ? 'none' : '';
+      var _btnBack = document.getElementById('btnBackMenu');
+      if (_btnBack) _btnBack.style.display = (_online || G.vsIA) ? 'none' : '';
+      criarBotaoEmote();
+      var _rowEmote = document.getElementById('emote-row');
+      if (_rowEmote) _rowEmote.style.display = _online ? 'flex' : 'none';
+    }
+
+    // EMOTES ONLINE: 6 emotes, enviados pela sala (Firestore)
+    var EMOTES_ONLINE = [
+      { emoji: '👋', texto: 'Olá!' },
+      { emoji: '😂', texto: 'Haha!' },
+      { emoji: '😮', texto: 'Uau!' },
+      { emoji: '👍', texto: 'Boa jogada!' },
+      { emoji: '😢', texto: 'Que azar!' },
+      { emoji: '🏆', texto: 'Bom jogo!' }
+    ];
+    var _ultimoEmoteTs = 0;
+    var _ultimoEmoteRecebido = 0;
+    function criarBotaoEmote() {
+      if (document.getElementById('btnEmote')) return;
+      var dd = document.getElementById('menu-dropdown');
+      if (!dd) return;
+      var row = document.createElement('div');
+      row.className = 'row';
+      row.id = 'emote-row';
+      row.style.display = 'none';
+      var btn = document.createElement('button');
+      btn.id = 'btnEmote';
+      btn.className = 'btn-item';
+      btn.textContent = 'EMOTE';
+      row.appendChild(btn);
+      btn.addEventListener('click', function(e) {
+        e.stopPropagation();
+        var picker = document.getElementById('emote-picker');
+        if (picker) { picker.remove(); return; }
+        picker = document.createElement('div');
+        picker.id = 'emote-picker';
+        picker.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;padding:8px;justify-content:center';
+        EMOTES_ONLINE.forEach(function(em) {
+          var b = document.createElement('button');
+          b.textContent = em.emoji + ' ' + em.texto;
+          b.style.cssText = 'padding:8px 10px;border-radius:10px;border:1px solid rgba(212,163,115,0.4);background:rgba(212,163,115,0.12);color:#f0e6d3;font-weight:700;cursor:pointer';
+          b.addEventListener('click', function() {
+            enviarEmote(em);
+            picker.remove();
+            document.getElementById('menu-dropdown').classList.remove('show');
+          });
+          picker.appendChild(b);
+        });
+        dd.appendChild(picker);
+      });
+      dd.appendChild(row);
+    }
+    function enviarEmote(em) {
+      if (!isOnlineMode || !salaAtual) return;
+      var agora = Date.now();
+      if (agora - _ultimoEmoteTs < 3000) return;
+      _ultimoEmoteTs = agora;
+      db.collection('salas').doc(salaAtual).update({
+        emote: { emoji: em.emoji, texto: em.texto, de: currentUser, ts: agora }
+      }).catch(function(){});
+    }
+    function mostrarEmote(emote) {
+      if (!emote || !emote.texto) return;
+      if (emote.de === currentUser) return;
+      if (emote.ts && emote.ts <= _ultimoEmoteRecebido) return;
+      if (emote.ts && Date.now() - emote.ts > 10000) return;
+      _ultimoEmoteRecebido = emote.ts || Date.now();
+      var toast = document.getElementById('emote-toast');
+      if (!toast) {
+        toast = document.createElement('div');
+        toast.id = 'emote-toast';
+        toast.style.cssText = 'position:fixed;left:50%;bottom:90px;transform:translateX(-50%);z-index:9999;background:rgba(26,20,16,0.92);border:2px solid rgba(212,163,115,0.5);color:#f0e6d3;padding:10px 18px;border-radius:20px;font-size:15px;font-weight:800;pointer-events:none;white-space:nowrap';
+        document.body.appendChild(toast);
+      }
+      window._filaEmotes = window._filaEmotes || [];
+      if (toast.style.display === 'block') { if (window._filaEmotes.length < 5) window._filaEmotes.push(emote); return; }
+      toast.textContent = emote.emoji + ' ' + emote.de + ': ' + emote.texto;
+      toast.style.display = 'block';
+      if (window._emoteToastTimer) clearTimeout(window._emoteToastTimer);
+      window._emoteToastTimer = setTimeout(function() {
+        toast.style.display = 'none';
+        var _prox = (window._filaEmotes || []).shift();
+        if (_prox) { _ultimoEmoteRecebido = 0; _prox.ts = Date.now(); mostrarEmote(_prox); }
+      }, 2500);
     }
 
     window.addEventListener('load', function() {
@@ -3835,7 +5592,17 @@ function loop() {
       if (!needDraw && currentUser) {
         var eq = getStats().equippedSkin;
         var sk = SKINS.find(function(s){ return s.id === eq; });
-        if (sk && (sk.raridade === 'lendaria' || sk.raridade === 'rara')) needDraw = true;
+        if (sk && (sk.raridade === 'lendaria' || sk.raridade === 'rara' || sk.categoria === 'eventos' || sk.efeito)) needDraw = true;
+      }
+      // EFEITO ONLINE: anima tambem se a skin do OUTRO jogador
+      // for lendaria/rara. Antes so olhava a minha skin, entao o
+      // oponente via o efeito travado, redesenhado so em jogadas.
+      if (!needDraw && typeof window !== 'undefined' && window.onlineSkins) {
+        for (var _i = 0; _i < window.onlineSkins.length; _i++) {
+          var _sid = window.onlineSkins[_i];
+          var _sk = SKINS.find(function(s){ return s.id === _sid; });
+          if (_sk && (_sk.raridade === 'lendaria' || _sk.raridade === 'rara' || _sk.categoria === 'eventos' || _sk.efeito)) { needDraw = true; break; }
+        }
       }
       if (needDraw) draw();
       requestAnimationFrame(loop);
@@ -3847,7 +5614,18 @@ function loop() {
       function fecharSalaOverlay() {
         var overlay = document.getElementById('sala-overlay');
         if (overlay) overlay.classList.remove('show');
-        if (typeof limparOnline === 'function') limparOnline();
+        if (window._desafioPendenteId && typeof salaAtual !== 'undefined' && salaAtual === window._desafioPendenteId) return;
+        // Se eu fechei a minha sala ainda esperando, apaga ela
+        // para nao ficar orfa na lista (oponente entraria e daria W.O.).
+        if (typeof salaAtual !== 'undefined' && salaAtual && typeof isOnlineMode !== 'undefined' && isOnlineMode && currentUser) {
+          var _salaFechar = salaAtual;
+          db.collection('salas').doc(_salaFechar).get().then(function(_doc) {
+            if (_doc.exists && _doc.data().status === 'esperando' && _doc.data().jogador1 === currentUser) {
+              db.collection('salas').doc(_salaFechar).delete().catch(function(){});
+            }
+          }).catch(function(){});
+        }
+        if (!(typeof gameActive !== 'undefined' && gameActive) && typeof limparOnline === 'function') limparOnline();
       }
 
       var salaClose = document.getElementById('sala-close');
@@ -3971,7 +5749,8 @@ deviceId = getDeviceId();
             var uid = (firebase.auth().currentUser && firebase.auth().currentUser.uid) || window.currentUserId;
             if (uid) {
                 var sessionRef = db.collection('sessions').doc(uid);
-                var snap = await sessionRef.get();
+                var snap;
+                try { snap = await sessionRef.get({ source: 'server' }); } catch (eSrv) { snap = await sessionRef.get(); }
                 if (snap.exists) {
                     var data = snap.data();
                     if (data.deviceId && data.deviceId !== deviceId && data.lastSeen && (Date.now() - data.lastSeen) < SESSION_TIMEOUT) {
@@ -3985,9 +5764,13 @@ deviceId = getDeviceId();
                         return false;
                     }
                 }
-                await sessionRef.set({ deviceId: deviceId, lastSeen: Date.now() }, { merge: true });
+                // PATCH-35: nao grava a sessao aqui. Os wrappers
+                // de dentro gravavam lastSeen ANTES da checagem
+                // final (tabId) do wrapper de fora — cada tentativa
+                // barrada renovava a sessao e o bloqueio nunca
+                // expirava. So o wrapper de fora (SESSAO_UNICA_V2)
+                // grava, depois de todas as checagens passarem.
                 window.currentUserId = uid;
-                startSessionAlive();
             }
             return true;
         };
@@ -4034,19 +5817,43 @@ deviceId = getDeviceId();
 
 // ===== HEARTBEAT SESSÃO =====
 window.addEventListener('load', function () {
-    setInterval(function () {
+    // PATCH-40: guarda o id do intervalo para o SAIR poder
+    // parar este sinal tambem (antes nao tinha como parar).
+    window._hbLoadInterval = setInterval(function () {
         if (currentUser && window.currentUserId && firebase.auth().currentUser) {
+            // So lastSeen: o dono da sessao e definido no LOGIN.
             db.collection('sessions').doc(window.currentUserId).set({
-                deviceId: deviceId,
                 lastSeen: Date.now()
             }, { merge: true }).catch(console.error);
         }
-    }, 30000);
+    }, 10000);
 });
 
 window.addEventListener('beforeunload', function () {
     if (currentUser && window.currentUserId) {
-        db.collection('sessions').doc(window.currentUserId).delete().catch(function () {});
+        try {
+            var _docFechar = db.collection('sessions').doc(window.currentUserId);
+            _docFechar.set({ lastSeen: 0, deviceId: null, tabId: null }, { merge: true }).catch(function () {});
+            _docFechar.delete().catch(function () {});
+            db.collection('users').doc(window.currentUserId).set({ lastSeenOnline: 0 }, { merge: true }).catch(function () {});
+        } catch (e) {}
+    }
+});
+
+// SESSAO: pagehide e mais confiavel que beforeunload no celular.
+// Fechar a aba/navegador tenta limpar a sessao como o SAIR
+// (set lastSeen=0 + delete). Nem sempre completa — o navegador
+// pode matar o jogo antes — por isso o timeout e 60s (veja
+// SESSION_TIMEOUT): mesmo que o delete falhe, a sessao expira
+// sozinha em 60s e o outro aparelho entra.
+window.addEventListener('pagehide', function () {
+    if (currentUser && window.currentUserId) {
+        try {
+            var _docFechar2 = db.collection('sessions').doc(window.currentUserId);
+            _docFechar2.set({ lastSeen: 0, deviceId: null, tabId: null }, { merge: true }).catch(function () {});
+            _docFechar2.delete().catch(function () {});
+            db.collection('users').doc(window.currentUserId).set({ lastSeenOnline: 0 }, { merge: true }).catch(function () {});
+        } catch (e) {}
     }
 });
 
@@ -4102,7 +5909,10 @@ SKINS = SKINS.concat(COUNTRY_SKINS);
         drawPawn = function (p, x, y, rad, active, rotateText) {
             // Obtém a skin do peão (apenas para o jogador 0)
             var skin = null;
-            if (p === 0 && currentUser) {
+            var _sidOnline = (typeof window !== 'undefined' && window.onlineSkins && window.onlineSkins[p]) ? window.onlineSkins[p] : null;
+            if (_sidOnline) {
+                skin = SKINS.find(function(s) { return s.id === _sidOnline; });
+            } else if (p === 0 && currentUser) {
                 var stats = getStats();
                 skin = SKINS.find(function(s) { return s.id === stats.equippedSkin; });
             }
@@ -4116,19 +5926,92 @@ SKINS = SKINS.concat(COUNTRY_SKINS);
 })();
 
 // Funções de desenho de bandeira
+
+function desenharNatal(ctx,skin,x,y,rad){
+  var t=Date.now()/1000;
+  ctx.save();ctx.beginPath();ctx.arc(x,y,rad,0,Math.PI*2);ctx.clip();
+  if(skin.id==='natal_arvore'){
+    ctx.fillStyle='#5d3a1a';ctx.fillRect(x-rad*0.12,y+rad*0.45,rad*0.24,rad*0.4);
+    [[0,-0.75,0.42],[-0.08,-0.25,0.62],[0.05,0.28,0.82]].forEach(function(c){
+      ctx.fillStyle='#14663a';ctx.beginPath();
+      ctx.moveTo(x+c[0]*rad,y+c[1]*rad-rad*0.45);
+      ctx.lineTo(x+(c[0]-c[2])*rad,y+(c[1]+0.45)*rad);
+      ctx.lineTo(x+(c[0]+c[2])*rad,y+(c[1]+0.45)*rad);
+      ctx.closePath();ctx.fill();
+    });
+    var cores=['#ffd700','#ff5252','#40c4ff','#ff80ab','#b9f6ca'];
+    for(var i=0;i<14;i++){
+      var ly=y-rad*0.75+(i/13)*rad*1.35;
+      var lx=x+Math.sin(i*2.4)*rad*(0.15+(i/13)*0.5);
+      ctx.globalAlpha=0.55+0.45*Math.sin(t*4+i*1.7);
+      ctx.fillStyle=cores[i%5];ctx.beginPath();ctx.arc(lx,ly,Math.max(1.4,rad*0.09),0,Math.PI*2);ctx.fill();
+    }
+    ctx.globalAlpha=1;ctx.fillStyle='#ffd700';
+    ctx.font='bold '+(rad*0.55)+'px Arial';ctx.textAlign='center';ctx.textBaseline='middle';
+    ctx.fillText('★',x,y-rad*0.82);
+  }else if(skin.id==='natal_neve'){
+    ctx.fillStyle='#ffffff';ctx.beginPath();ctx.arc(x,y+rad*0.42,rad*0.52,0,Math.PI*2);ctx.fill();
+    ctx.beginPath();ctx.arc(x,y-rad*0.38,rad*0.38,0,Math.PI*2);ctx.fill();
+    ctx.fillStyle='#263238';
+    ctx.beginPath();ctx.arc(x-rad*0.14,y-rad*0.46,rad*0.05,0,Math.PI*2);ctx.fill();
+    ctx.beginPath();ctx.arc(x+rad*0.14,y-rad*0.46,rad*0.05,0,Math.PI*2);ctx.fill();
+    ctx.fillStyle='#ff7043';ctx.beginPath();
+    ctx.moveTo(x,y-rad*0.36);ctx.lineTo(x+rad*0.34,y-rad*0.28);ctx.lineTo(x,y-rad*0.24);ctx.closePath();ctx.fill();
+    ctx.fillStyle='#c62828';ctx.fillRect(x-rad*0.36,y-rad*0.08,rad*0.72,rad*0.18);
+    ctx.fillRect(x+rad*0.14,y+rad*0.08,rad*0.2,rad*0.42);
+    ctx.fillStyle='#263238';
+    [0.32,0.55].forEach(function(dy){ctx.beginPath();ctx.arc(x,y+rad*dy,rad*0.055,0,Math.PI*2);ctx.fill();});
+  }else{
+    ctx.fillStyle='#f2c49b';ctx.beginPath();ctx.arc(x,y-rad*0.05,rad*0.5,0,Math.PI*2);ctx.fill();
+    ctx.fillStyle='#ffffff';ctx.beginPath();ctx.arc(x,y+rad*0.42,rad*0.52,0,Math.PI*2);ctx.fill();
+    ctx.beginPath();ctx.arc(x-rad*0.3,y+rad*0.18,rad*0.3,0,Math.PI*2);ctx.fill();
+    ctx.beginPath();ctx.arc(x+rad*0.3,y+rad*0.18,rad*0.3,0,Math.PI*2);ctx.fill();
+    ctx.fillStyle='#c62828';ctx.beginPath();
+    ctx.moveTo(x-rad*0.55,y-rad*0.38);ctx.quadraticCurveTo(x,y-rad*1.25,x+rad*0.62,y-rad*0.62);
+    ctx.quadraticCurveTo(x+rad*0.2,y-rad*0.5,x-rad*0.55,y-rad*0.38);ctx.fill();
+    ctx.fillStyle='#ffffff';ctx.fillRect(x-rad*0.58,y-rad*0.46,rad*1.16,rad*0.2);
+    ctx.beginPath();ctx.arc(x+rad*0.62,y-rad*0.58,rad*0.16,0,Math.PI*2);ctx.fill();
+    ctx.fillStyle='#263238';
+    ctx.beginPath();ctx.arc(x-rad*0.18,y-rad*0.14,rad*0.055,0,Math.PI*2);ctx.fill();
+    ctx.beginPath();ctx.arc(x+rad*0.18,y-rad*0.14,rad*0.055,0,Math.PI*2);ctx.fill();
+    ctx.fillStyle='#e88f7a';ctx.beginPath();ctx.arc(x,y+rad*0.02,rad*0.1,0,Math.PI*2);ctx.fill();
+  }
+  ctx.fillStyle='rgba(255,255,255,0.95)';
+  for(var j=0;j<9;j++){
+    var sx=x-rad+(((j*41)%(rad*2))+t*7)%(rad*2);
+    var sy=y-rad+(((j*59)%(rad*2))+t*16)%(rad*2);
+    ctx.beginPath();ctx.arc(sx,sy,Math.max(1,rad*0.06),0,Math.PI*2);ctx.fill();
+  }
+  ctx.restore();
+}
+
 function drawFlagPreview(canvas, skin) {
     if (!canvas) return;
     var ctx = canvas.getContext('2d');
     canvas.width = 48; canvas.height = 48;
     ctx.clearRect(0, 0, 48, 48);
     var x = 24, y = 24, rad = 14;
-    ctx.fillStyle = '#ffffff';
+    var _ev=skin.categoria==='eventos';
+    if(_ev){
+      var _g=ctx.createRadialGradient(x-rad*0.3,y-rad*0.35,rad*0.05,x,y,rad);
+      _g.addColorStop(0,skin.cor1);_g.addColorStop(1,skin.cor2);
+      ctx.fillStyle=_g;
+    }else ctx.fillStyle='#ffffff';
     ctx.beginPath();
     ctx.arc(x, y, rad, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = '#cccccc';
-    ctx.lineWidth = 1;
-    ctx.stroke();
+    if(_ev){
+      ctx.save();ctx.beginPath();ctx.arc(x,y,rad,0,Math.PI*2);ctx.clip();
+      ctx.fillStyle='rgba(255,255,255,0.9)';
+      [[-8,-6,1.4],[6,-9,1.1],[9,4,1.3],[-9,6,1],[-2,10,1.2],[3,-3,0.9]].forEach(function(s){
+        ctx.beginPath();ctx.arc(x+s[0],y+s[1],s[2],0,Math.PI*2);ctx.fill();
+      });
+      ctx.restore();
+    }
+    ctx.strokeStyle = _ev?'#ffd700':'#cccccc';
+    ctx.lineWidth = _ev?2:1;
+    ctx.beginPath();ctx.arc(x,y,rad,0,Math.PI*2);ctx.stroke();
+    if(skin.categoria==='eventos'){desenharNatal(ctx,skin,x,y,rad);return;}
     ctx.font = '20px Arial';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
@@ -4138,22 +6021,47 @@ function drawFlagPreview(canvas, skin) {
 function drawFlagPawn(p, x, y, rad, active, rotateText, skin) {
     var ctx = canvas.getContext('2d');
     ctx.save();
+    // PATCH-39: gira so a skin do jogador 1 (peao de cima)
+    // para apontar para o meio do tabuleiro; a do jogador 0
+    // (peao de baixo) ja aponta para o meio. O patch-38
+    // girava o jogador errado: no codigo o jogador 0 comeca
+    // embaixo (linha 8) e o jogador 1 comeca em cima (linha 0).
+    if (p === 1 && skin.categoria !== 'eventos') { ctx.translate(x, y); ctx.rotate(Math.PI); ctx.translate(-x, -y); }
     if (active) {
         ctx.shadowColor = 'rgba(0,0,0,0.3)';
         ctx.shadowBlur = 10;
     }
-    ctx.fillStyle = '#ffffff';
+    var _ev2=skin.categoria==='eventos';
+    if(_ev2){
+      var _g2=ctx.createRadialGradient(x-rad*0.3,y-rad*0.35,rad*0.05,x,y,rad);
+      _g2.addColorStop(0,skin.cor1);_g2.addColorStop(1,skin.cor2);
+      ctx.fillStyle=_g2;
+    }else ctx.fillStyle='#ffffff';
     ctx.beginPath();
     ctx.arc(x, y, rad, 0, Math.PI * 2);
     ctx.fill();
     ctx.shadowBlur = 0;
-    ctx.strokeStyle = active ? 'rgba(255,255,255,0.6)' : 'rgba(0,0,0,0.2)';
-    ctx.lineWidth = 1;
+    if(_ev2){
+      ctx.save();ctx.beginPath();ctx.arc(x,y,rad,0,Math.PI*2);ctx.clip();
+      ctx.fillStyle='rgba(255,255,255,0.9)';
+      var _t=Date.now()/900;
+      for(var _i=0;_i<7;_i++){
+        var _sx=x-rad+(((_i*37)%(rad*2))+_t*6)%(rad*2);
+        var _sy=y-rad+(((_i*53)%(rad*2))+_t*14)%(rad*2);
+        ctx.beginPath();ctx.arc(_sx,_sy,Math.max(1,rad*0.07),0,Math.PI*2);ctx.fill();
+      }
+      ctx.restore();
+    }
+    ctx.strokeStyle = _ev2?'#ffd700':(active ? 'rgba(255,255,255,0.6)' : 'rgba(0,0,0,0.2)');
+    ctx.lineWidth = _ev2?2:1;
     ctx.stroke();
-    ctx.font = (rad * 1.4) + 'px Arial';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(skin.emoji, x, y);
+    if(skin.categoria==='eventos'){desenharNatal(ctx,skin,x,y,rad);}
+    else{
+      ctx.font = (rad * 1.4) + 'px Arial';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(skin.emoji, x, y);
+    }
     ctx.restore();
 }
 
@@ -4197,10 +6105,13 @@ function loadFlagImage(skin, callback) {
     img.src = getFlagUrl(skin);
 }
 
-function drawFlagPawnReal(skin, p, x, y, rad, active) {
+function drawFlagPawnReal(skin, p, x, y, rad, active, rotateText) {
     loadFlagImage(skin, function(img) {
         var ctx = canvas.getContext('2d');
         ctx.save();
+        // PATCH-39: igual ao emoji — so o jogador 1 gira,
+        // para a bandeira apontar para o meio do tabuleiro.
+        if (p === 1) { ctx.translate(x, y); ctx.rotate(Math.PI); ctx.translate(-x, -y); }
         ctx.beginPath();
         ctx.arc(x, y, rad, 0, Math.PI * 2);
         ctx.clip();
@@ -4236,12 +6147,15 @@ function drawFlagPawnReal(skin, p, x, y, rad, active) {
         var originalDrawPawn = drawPawn;
         drawPawn = function (p, x, y, rad, active, rotateText) {
             var skin = null;
-            if (p === 0 && currentUser) {
+            var _sidOnline = (typeof window !== 'undefined' && window.onlineSkins && window.onlineSkins[p]) ? window.onlineSkins[p] : null;
+            if (_sidOnline) {
+                skin = SKINS.find(function(s) { return s.id === _sidOnline; });
+            } else if (p === 0 && currentUser) {
                 var stats = getStats();
                 skin = SKINS.find(function(s) { return s.id === stats.equippedSkin; });
             }
             if (skin && skin.categoria === 'paises') {
-                drawFlagPawnReal(skin, p, x, y, rad, active);
+                drawFlagPawnReal(skin, p, x, y, rad, active, rotateText);
                 return;
             }
             originalDrawPawn.apply(this, arguments);
@@ -4396,13 +6310,6 @@ function drawFlagPawnReal(skin, p, x, y, rad, active) {
     return 8 - G.pos[1][0]; // P2 desce -> row 8
   }
 
-  function cloneWalls() {
-    return {
-      pH: (G.pH || []).map(function (w) { return [w[0], w[1]]; }),
-      pV: (G.pV || []).map(function (w) { return [w[0], w[1]]; }),
-      walls: [G.walls[0], G.walls[1]]
-    };
-  }
 
   function scorePosition() {
     // AI e index 1 quando vsIA
@@ -4442,12 +6349,6 @@ function drawFlagPawnReal(skin, p, x, y, rad, active) {
     return out;
   }
 
-  function tryMove(r, c) {
-    if (typeof doMove === "function") return doMove(r, c);
-    if (typeof movePawn === "function") return movePawn(1, r, c);
-    G.pos[1][0] = r; G.pos[1][1] = c;
-    return true;
-  }
 
   function tryWall(r, c, ori) {
     if (typeof placeWall === "function") return placeWall(r, c, ori);
@@ -4673,13 +6574,6 @@ function drawFlagPawnReal(skin, p, x, y, rad, active) {
     }
 
     // Verifica se pode ganhar agora
-    function canWinNow(player, pH, pV, pos) {
-        var moves = getAllLegalMoves(player, pH, pV, pos);
-        for (var i = 0; i < moves.length; i++) {
-            if (moves[i][0] === WIN[player]) return true;
-        }
-        return false;
-    }
 
     // Paredes candidatas estratégicas
     function getStrategicWalls(pH, pV, walls, pos, iaIdx) {
@@ -5002,7 +6896,7 @@ function drawFlagPawnReal(skin, p, x, y, rad, active) {
         loginUser = async function (username, password) {
             var ok = await originalLoginUser(username, password);
             if (ok) {
-                setCurrentUser(username);
+                setCurrentUser(currentUser || username);
                 var uid = window.currentUserId || (firebase.auth().currentUser && firebase.auth().currentUser.uid);
                 setUserId(uid);
                 // Aguarda um pouco e sincroniza
@@ -5028,19 +6922,78 @@ function drawFlagPawnReal(skin, p, x, y, rad, active) {
     }
 
     // Ao carregar, restaura dados do localStorage e sincroniza
+    // PATCH-40: LOGIN SO PELO FIRESTORE, ZERO CACHE.
+    // Antes o perfil era restaurado direto do localStorage
+    // (nome + uid) sem conferir nada — era "login por cache":
+    // outra aba do mesmo navegador lia as mesmas chaves e o
+    // sinal de vida dela recriava a sessao no Firestore depois
+    // do SAIR, deixando a sessao presa. Agora so restaura
+    // depois de conferir no SERVIDOR se a sessao existe e e
+    // desta aba (mesmo tabId) ou, para sessoes antigas sem
+    // tabId, deste aparelho (mesmo deviceId e recente). Se nao
+    // for, as chaves sao apagadas e ninguem e restaurado.
+    var _restaurarVerificado = false;
     function restaurarPerfil() {
         try {
             var nome = localStorage.getItem('quoridor_current_user_name');
             var uid = localStorage.getItem('quoridor_current_user_id');
-            if (nome) setCurrentUser(nome);
-            if (uid) setUserId(uid);
-            if (nome && uid) {
-                // Sincroniza se estiver na tela de modos
-                var modeScreen = document.getElementById('mode-screen');
-                if (modeScreen && modeScreen.classList.contains('active')) {
-                    syncUserData();
-                }
-            }
+            if (!nome || !uid) return;
+            if (_restaurarVerificado) return;
+            _restaurarVerificado = true;
+            // Espera o Auth resolver (ele restaura de forma
+            // assincrona) e so entao confere no servidor.
+            var _unsubRestaurar = firebase.auth().onAuthStateChanged(function (_uAuth) {
+                try { if (_unsubRestaurar) { var _uu = _unsubRestaurar; _unsubRestaurar = null; _uu(); } } catch (eU) {}
+                try {
+                    if (!_uAuth || _uAuth.uid !== uid) {
+                        try {
+                            localStorage.removeItem('quoridor_current_user_name');
+                            localStorage.removeItem('quoridor_current_user_id');
+                            localStorage.removeItem('quoridor_session_user');
+                            localStorage.removeItem('quoridor_session_id');
+                        } catch (eL) {}
+                        return;
+                    }
+                    var _tabId = null;
+                    try { _tabId = sessionStorage.getItem('quoridor_tab_id'); } catch (eT) {}
+                    var _devId = null;
+                    try { _devId = localStorage.getItem('quoridor_device_id'); } catch (eD) {}
+                    db.collection('sessions').doc(uid).get({ source: 'server' }).then(function (_snap) {
+                        var _ok = false;
+                        if (_snap && _snap.exists) {
+                            var _d = _snap.data() || {};
+                            // So restaura se a sessao ainda estiver
+                            // valida (recente): sessao com lastSeen
+                            // zerado ou vencido (60s) nao volta.
+                            var _recent = _d.lastSeen && (Date.now() - Number(_d.lastSeen)) < (60 * 1000);
+                            if (_d.tabId) {
+                                _ok = (_tabId && _d.tabId === _tabId && _recent);
+                            } else if (_d.deviceId) {
+                                _ok = (_devId && _d.deviceId === _devId && _recent);
+                            }
+                        }
+                        if (_ok) {
+                            setCurrentUser(nome);
+                            setUserId(uid);
+                            var modeScreen = document.getElementById('mode-screen');
+                            if (modeScreen && modeScreen.classList.contains('active')) {
+                                syncUserData();
+                            }
+                        } else {
+                            try {
+                                localStorage.removeItem('quoridor_current_user_name');
+                                localStorage.removeItem('quoridor_current_user_id');
+                                localStorage.removeItem('quoridor_session_user');
+                                localStorage.removeItem('quoridor_session_id');
+                            } catch (eL2) {}
+                        }
+                    }).catch(function () {
+                        // Sem rede ou sem permissao: nao restaura
+                        // pelo cache. O jogador entra digitando
+                        // usuario e senha quando a rede voltar.
+                    });
+                } catch (e) {}
+            });
         } catch (e) {}
     }
 
@@ -5085,11 +7038,12 @@ function drawFlagPawnReal(skin, p, x, y, rad, active) {
             if (!uid) return true;
 
             var sessionRef = db.collection('sessions').doc(uid);
-            var snap = await sessionRef.get();
+            var snap;
+            try { snap = await sessionRef.get({ source: 'server' }); } catch (eSrv) { snap = await sessionRef.get(); }
             if (snap.exists) {
                 var data = snap.data() || {};
                 var lastSeen = Number(data.lastSeen || 0);
-                var recent = (Date.now() - lastSeen) < (60 * 60 * 1000);
+                var recent = (Date.now() - lastSeen) < (60 * 1000);
                 if (recent && data.deviceId !== deviceIdAtual) {
                     window.lastAuthError = 'Esta conta já está online em outro dispositivo.';
                     try { await firebase.auth().signOut(); } catch (e) {}
@@ -5100,7 +7054,7 @@ function drawFlagPawnReal(skin, p, x, y, rad, active) {
                     return false;
                 }
             }
-            await sessionRef.set({ deviceId: deviceIdAtual, lastSeen: Date.now() }, { merge: true });
+            // PATCH-35: nao grava a sessao aqui (ver ponto A).
             window.currentUserId = uid;
             return true;
         };
@@ -5167,13 +7121,14 @@ function drawFlagPawnReal(skin, p, x, y, rad, active) {
             if (!uid) return true;
 
             var sessionRef = db.collection('sessions').doc(uid);
-            var snap = await sessionRef.get();
+            var snap;
+            try { snap = await sessionRef.get({ source: 'server' }); } catch (eSrv) { snap = await sessionRef.get(); }
             if (snap.exists) {
                 var data = snap.data() || {};
                 var lastSeen = Number(data.lastSeen);
                 var now = Date.now();
                 var isValid = !isNaN(lastSeen) && lastSeen > 0 && lastSeen < (now + 60 * 60 * 1000); // não pode ser futuro
-                var recent = isValid && (now - lastSeen) < (60 * 60 * 1000);
+                var recent = isValid && (now - lastSeen) < (60 * 1000);
                 var hasDeviceId = typeof data.deviceId === 'string' && data.deviceId.length > 0;
 
                 if (recent && hasDeviceId && data.deviceId !== deviceIdAtual) {
@@ -5196,8 +7151,9 @@ function drawFlagPawnReal(skin, p, x, y, rad, active) {
                 }
             }
 
-            // Cria/atualiza sessão válida
-            await sessionRef.set({ deviceId: deviceIdAtual, lastSeen: Date.now() }, { merge: true });
+            // PATCH-35: nao grava a sessao aqui (ver ponto A).
+            // Quem grava e o wrapper de fora (SESSAO_UNICA_V2),
+            // depois de todas as checagens passarem.
             window.currentUserId = uid;
             return true;
         };
@@ -5235,7 +7191,6 @@ async function createUser(username, password) {
             uid: uid,
             username: username,
             normalizedUsername: normalizedUsername,
-            emailAuth: email,
             stats: stats,
             createdAt: firebase.firestore.FieldValue.serverTimestamp()
         });
@@ -5243,7 +7198,6 @@ async function createUser(username, password) {
         await db.collection('usernames').doc(normalizedUsername).set({
             uid: uid,
             username: username,
-            emailAuth: email,
             createdAt: firebase.firestore.FieldValue.serverTimestamp()
         });
 
@@ -5257,7 +7211,38 @@ async function createUser(username, password) {
         return true;
     } catch (error) {
         console.error('Erro ao criar conta:', error);
-        if (error.code === 'auth/email-already-in-use') window.lastAuthError = 'Conta já existe. Faça login.';
+        if (error.code === 'auth/email-already-in-use') {
+            // CONTA ORFA: o e-mail ja existe no Authentication, mas o
+            // perfil sumiu do Firestore. Tenta entrar com a senha
+            // digitada e recria o perfil.
+            try {
+                var _credB = await firebase.auth().signInWithEmailAndPassword(email, password);
+                var _uidB = _credB.user && _credB.user.uid;
+                if (!_uidB) throw new Error('sem uid');
+                var _statsB = defaultUserStats();
+                // CONTA EXCLUIDA: recria zerada, sem reaproveitar dados do celular.
+                await db.collection('users').doc(_uidB).set({
+                    uid: _uidB,
+                    username: username,
+                    normalizedUsername: normalizedUsername,
+                    stats: _statsB,
+                    createdAt: firebase.firestore.FieldValue.serverTimestamp()
+                });
+                await db.collection('usernames').doc(normalizedUsername).set({
+                    uid: _uidB,
+                    username: username,
+                    createdAt: firebase.firestore.FieldValue.serverTimestamp()
+                });
+                var _accountsB = getAccounts();
+                _accountsB[username] = { uid: _uidB, userId: _uidB, username: username, normalizedUsername: normalizedUsername, stats: _statsB };
+                saveAccounts(_accountsB);
+                currentUser = username;
+                window.currentUserId = _uidB;
+                return true;
+            } catch (eHealB) {
+                window.lastAuthError = 'Conta já existe. Faça login.';
+            }
+        }
         else if (error.code === 'auth/weak-password') window.lastAuthError = 'Senha muito fraca.';
         else if (error.code === 'auth/operation-not-allowed') window.lastAuthError = 'Ative Email/Senha no Firebase.';
         else window.lastAuthError = error.message || 'Erro ao criar conta';
@@ -5281,7 +7266,7 @@ function getDeviceId() {
 }
 
 var deviceId = getDeviceId();
-var SESSION_TIMEOUT = 60 * 60 * 1000;
+var SESSION_TIMEOUT = 60 * 1000; // 60 segundos — fechar a aba libera em ate 60s
 
 async function loginUser(username, password) {
     username = String(username || '').trim();
@@ -5296,15 +7281,40 @@ async function loginUser(username, password) {
         if (!user || !user.uid) throw new Error('Erro ao obter usuário');
 
         var doc = await db.collection('users').doc(user.uid).get();
+        var data, displayName, stats;
         if (!doc.exists) {
-            await firebase.auth().signOut();
-            window.lastAuthError = 'Perfil não encontrado. Crie uma conta.';
-            return false;
+            // CONTA ORFA: existe no Authentication, mas o perfil sumiu
+            // do Firestore (ex.: Firestore apagado). Recria o perfil
+            // e deixa entrar, em vez de travar o login.
+            try {
+                stats = defaultUserStats();
+                // CONTA EXCLUIDA: recria zerada, sem reaproveitar dados do celular.
+                await db.collection('users').doc(user.uid).set({
+                    uid: user.uid,
+                    username: username,
+                    normalizedUsername: username.toLowerCase(),
+                    stats: stats,
+                    createdAt: firebase.firestore.FieldValue.serverTimestamp()
+                });
+                await db.collection('usernames').doc(username.toLowerCase()).set({
+                    uid: user.uid,
+                    username: username,
+                    createdAt: firebase.firestore.FieldValue.serverTimestamp()
+                });
+                data = { username: username, stats: stats };
+                displayName = username;
+            } catch (eRepA1) {
+                console.error('Nao foi possivel recriar o perfil:', eRepA1);
+                await firebase.auth().signOut();
+                window.lastAuthError = 'Perfil não encontrado. Crie uma conta.';
+                return false;
+            }
+        } else {
+            data = doc.data() || {};
+            displayName = data.username || username;
+            if (data.username && data.username.toLowerCase() !== username.toLowerCase()) { displayName = username; db.collection('users').doc(user.uid).set({ username: username, normalizedUsername: username.toLowerCase() }, { merge: true }).catch(function(){}); } // PATCH-43: corrige nome misturado de outra conta
+            stats = data.stats || defaultUserStats();
         }
-
-        var data = doc.data() || {};
-        var displayName = data.username || username;
-        var stats = data.stats || defaultUserStats();
 
         var accounts = getAccounts();
         accounts[displayName] = {
@@ -5358,14 +7368,12 @@ async function createUser(username, password) {
             uid: uid,
             username: username,
             normalizedUsername: normalizedUsername,
-            emailAuth: email,
             stats: stats,
             createdAt: firebase.firestore.FieldValue.serverTimestamp()
         });
         await db.collection('usernames').doc(normalizedUsername).set({
             uid: uid,
             username: username,
-            emailAuth: email,
             createdAt: firebase.firestore.FieldValue.serverTimestamp()
         });
 
@@ -5384,7 +7392,38 @@ async function createUser(username, password) {
         return true;
     } catch (error) {
         console.error('Erro ao criar conta:', error);
-        if (error.code === 'auth/email-already-in-use') window.lastAuthError = 'Conta já existe. Faça login.';
+        if (error.code === 'auth/email-already-in-use') {
+            // CONTA ORFA: o e-mail ja existe no Authentication, mas o
+            // perfil sumiu do Firestore. Tenta entrar com a senha
+            // digitada e recria o perfil.
+            try {
+                var _credB = await firebase.auth().signInWithEmailAndPassword(email, password);
+                var _uidB = _credB.user && _credB.user.uid;
+                if (!_uidB) throw new Error('sem uid');
+                var _statsB = defaultUserStats();
+                // CONTA EXCLUIDA: recria zerada, sem reaproveitar dados do celular.
+                await db.collection('users').doc(_uidB).set({
+                    uid: _uidB,
+                    username: username,
+                    normalizedUsername: normalizedUsername,
+                    stats: _statsB,
+                    createdAt: firebase.firestore.FieldValue.serverTimestamp()
+                });
+                await db.collection('usernames').doc(normalizedUsername).set({
+                    uid: _uidB,
+                    username: username,
+                    createdAt: firebase.firestore.FieldValue.serverTimestamp()
+                });
+                var _accountsB = getAccounts();
+                _accountsB[username] = { uid: _uidB, userId: _uidB, username: username, normalizedUsername: normalizedUsername, stats: _statsB };
+                saveAccounts(_accountsB);
+                currentUser = username;
+                window.currentUserId = _uidB;
+                return true;
+            } catch (eHealB) {
+                window.lastAuthError = 'Conta já existe. Faça login.';
+            }
+        }
         else if (error.code === 'auth/weak-password') window.lastAuthError = 'Senha muito fraca.';
         else if (error.code === 'auth/operation-not-allowed') window.lastAuthError = 'Ative Email/Senha no Firebase.';
         else window.lastAuthError = error.message || 'Erro ao criar conta';
@@ -5463,7 +7502,7 @@ async function logoutUser() {
                         var ok = await loginUser(username, password);
                         if (ok) {
                             if (err) err.textContent = '';
-                            if (typeof goToModeScreen === 'function') goToModeScreen(username);
+                            if (typeof goToModeScreen === 'function') goToModeScreen(currentUser || username);
                         } else {
                             if (err) err.textContent = window.lastAuthError || 'Usuário ou senha inválidos';
                         }
@@ -5531,7 +7570,7 @@ async function logoutUser() {
                     var okLogin = typeof loginUser === 'function' && await loginUser(username, password);
                     if (okLogin) {
                         if (err) err.textContent = '';
-                        if (typeof goToModeScreen === 'function') goToModeScreen(username);
+                        if (typeof goToModeScreen === 'function') goToModeScreen(currentUser || username);
                     } else {
                         if (err) err.textContent = window.lastAuthError || 'Usuário ou senha inválidos';
                     }
@@ -5582,7 +7621,24 @@ async function logoutUser() {
     }
 
     var deviceIdAtual = getDeviceId();
-    var SESSION_TIMEOUT = 60 * 60 * 1000; // 60 minutos
+    var SESSION_TIMEOUT = 60 * 1000; // 60 segundos — fechar a aba libera em ate 60s
+    // ID UNICO DA ABA: o sessionStorage e um por aba (cada
+    // aba tem o seu e ele sobrevive ao F5). Duas abas do
+    // mesmo navegador tem o MESMO deviceId (localStorage e
+    // compartilhado), entao sem o tabId o bloqueio nao via
+    // diferenca nenhuma entre as abas.
+    var tabIdAtual = (function () {
+        try {
+            var _t = sessionStorage.getItem('quoridor_tab_id');
+            if (!_t) {
+                _t = 'tab_' + Math.random().toString(36).substr(2, 9) + '_' + Date.now();
+                sessionStorage.setItem('quoridor_tab_id', _t);
+            }
+            return _t;
+        } catch (eTab) {
+            return 'tab_' + Math.random().toString(36).substr(2, 9) + '_' + Date.now();
+        }
+    })();
 
     // Wrapper loginUser
     if (typeof loginUser === 'function') {
@@ -5595,12 +7651,24 @@ async function logoutUser() {
             if (!uid) return true; // sem UID, não gerencia sessão
 
             var sessionRef = db.collection('sessions').doc(uid);
-            var snap = await sessionRef.get();
+            var snap;
+            try { snap = await sessionRef.get({ source: 'server' }); } catch (eSrv) { snap = await sessionRef.get(); }
             if (snap.exists) {
                 var data = snap.data() || {};
                 var lastSeen = Number(data.lastSeen) || 0;
                 var recent = (Date.now() - lastSeen) < SESSION_TIMEOUT;
-                if (recent && data.deviceId && data.deviceId !== deviceIdAtual) {
+                // OUTRO LOGIN: outra aba ou outro aparelho. Duas
+                // abas do mesmo navegador tem o MESMO deviceId
+                // (localStorage compartilhado), entao compara o
+                // tabId (sessionStorage, um por aba). Sessao
+                // antiga sem tabId cai para o deviceId.
+                var _outroLogin = false;
+                if (data.tabId) {
+                    _outroLogin = data.tabId !== tabIdAtual;
+                } else if (data.deviceId) {
+                    _outroLogin = data.deviceId !== deviceIdAtual;
+                }
+                if (recent && _outroLogin) {
                     window.lastAuthError = 'Esta conta já está online em outro dispositivo.';
                     try { await firebase.auth().signOut(); } catch (e) {}
                     currentUser = null;
@@ -5611,8 +7679,59 @@ async function logoutUser() {
                 }
             }
 
-            // Atualiza sessão com este dispositivo
-            await sessionRef.set({ deviceId: deviceIdAtual, lastSeen: Date.now() }, { merge: true });
+            // Atualiza sessão com este dispositivo e esta aba
+            // PATCH-35: este e o UNICO lugar que grava a sessao
+            // no login, depois de todas as checagens passarem.
+            await sessionRef.set({ deviceId: deviceIdAtual, tabId: tabIdAtual, lastSeen: Date.now() }, { merge: true });
+            // So liga o sinal de vida depois que o login passou
+            // em todas as checagens (antes era ligado no wrapper
+            // de dentro e podia renovar a sessao antes da
+            // checagem final).
+            try { if (typeof startSessionAlive === 'function') startSessionAlive(); } catch (eHb35) {}
+
+            // VIGIA DA SESSAO: um login por conta. Se outro
+            // aparelho assumir esta sessao (deviceId mudar),
+            // este aparelho e deslogado NA HORA. Sem o vigia,
+            // dois aparelhos ficavam logados quando o segundo
+            // entrava pela janela de 90s sem sinal.
+            try {
+                if (window._sessaoUnsubscribe) { try { window._sessaoUnsubscribe(); } catch (eU) {} }
+                window._sessaoUnsubscribe = sessionRef.onSnapshot(function (snapVigia) {
+                    try {
+                        if (!snapVigia || !snapVigia.exists) return;
+                        var dVigia = snapVigia.data() || {};
+                        var _outroVigia = false;
+                        if (dVigia.tabId) {
+                            _outroVigia = dVigia.tabId !== tabIdAtual;
+                        } else if (dVigia.deviceId) {
+                            _outroVigia = dVigia.deviceId !== deviceIdAtual;
+                        }
+                        if (_outroVigia) {
+                            // Outro aparelho assumiu: sai imediato,
+                            // sem apagar o documento (agora e dele).
+                            try { if (window._sessaoUnsubscribe) { var _uV = window._sessaoUnsubscribe; window._sessaoUnsubscribe = null; _uV(); } } catch (eU2) {}
+                            try { if (typeof sessionUpdateInterval !== 'undefined' && sessionUpdateInterval) clearInterval(sessionUpdateInterval); } catch (eIV) {}
+                            // PATCH-40: para os outros dois sinais tambem.
+                            try { if (window._hbLoadInterval) clearInterval(window._hbLoadInterval); } catch (eHb40b) {}
+                            try { if (window._sessaoIntervalV2) clearInterval(window._sessaoIntervalV2); } catch (eV240b) {}
+                            currentUser = null;
+                            window.currentUserId = null;
+                            try { firebase.auth().signOut().catch(function () {}); } catch (eSO) {}
+                            try {
+                                localStorage.removeItem('quoridor_current_user_id');
+                                localStorage.removeItem('quoridor_current_user_name');
+                                localStorage.removeItem('quoridor_session_user');
+                                localStorage.removeItem('quoridor_session_id');
+                            } catch (eLS) {}
+                            window.lastAuthError = 'Sua conta entrou em outro dispositivo. Você foi desconectado.';
+                            var elVigia = document.getElementById('login-error');
+                            if (elVigia) elVigia.textContent = window.lastAuthError;
+                            if (typeof setLoginUI === 'function') setLoginUI(true);
+                            if (typeof showScreen === 'function') showScreen('login-screen');
+                        }
+                    } catch (eVigia) {}
+                });
+            } catch (eVigia2) {}
             return true;
         };
     }
@@ -5625,7 +7744,7 @@ async function logoutUser() {
             if (ok) {
                 var uid = window.currentUserId || (firebase.auth().currentUser && firebase.auth().currentUser.uid);
                 if (uid) {
-                    await db.collection('sessions').doc(uid).set({ deviceId: deviceIdAtual, lastSeen: Date.now() }, { merge: true });
+                    await db.collection('sessions').doc(uid).set({ deviceId: deviceIdAtual, tabId: tabIdAtual, lastSeen: Date.now() }, { merge: true });
                 }
             }
             return ok;
@@ -5636,23 +7755,73 @@ async function logoutUser() {
     if (typeof logoutUser === 'function') {
         var originalLogoutUser = logoutUser;
         logoutUser = async function () {
+            // Desliga o vigia antes de apagar, para nao se expulsar.
+            try { if (window._sessaoUnsubscribe) { var _uSair = window._sessaoUnsubscribe; window._sessaoUnsubscribe = null; _uSair(); } } catch (eUS) {}
+            // PATCH-40: SAIR apaga TUDO, sem deixar vestigio.
+            // Primeiro apaga as chaves locais (para nenhuma aba
+            // restaurar o login do cache) e para TODOS os sinais
+            // de vida (os dois intervalos sem id nao podiam ser
+            // parados antes e recriavam a sessao depois do SAIR).
+            // So depois apaga a sessao no Firestore.
+            var uid = window.currentUserId || (firebase.auth().currentUser && firebase.auth().currentUser.uid);
+            var _uidAuth = (firebase.auth().currentUser && firebase.auth().currentUser.uid) || null;
             try {
-                var uid = window.currentUserId || (firebase.auth().currentUser && firebase.auth().currentUser.uid);
-                if (uid) await db.collection('sessions').doc(uid).delete();
-            } catch (e) {}
+                localStorage.removeItem('quoridor_current_user_name');
+                localStorage.removeItem('quoridor_current_user_id');
+                localStorage.removeItem('quoridor_session_user');
+                localStorage.removeItem('quoridor_session_id');
+            } catch (eChave40) {}
+            try { if (typeof sessionUpdateInterval !== 'undefined' && sessionUpdateInterval) clearInterval(sessionUpdateInterval); } catch (eIS) {}
+            try { if (window._hbLoadInterval) clearInterval(window._hbLoadInterval); } catch (eHb40) {}
+            try { if (window._sessaoIntervalV2) clearInterval(window._sessaoIntervalV2); } catch (eV240) {}
+            currentUser = null;
+            window.currentUserId = null;
+            // SAIR CONFIRMA QUE A SESSAO SUMIU: o delete e assincrono
+            // e podia falhar/devagar em silencio, deixando a sessao
+            // no Firestore e o outro aparelho barrado mesmo depois
+            // do SAIR. Apaga para os dois uids candidatos (sem
+            // repetir), confere lendo o documento e tenta de novo
+            // ate 3x; se nao sumir, registra o erro no console.
+            var _uidsSair = [];
+            if (uid) _uidsSair.push(uid);
+            if (_uidAuth && _uidAuth !== uid) _uidsSair.push(_uidAuth);
+            for (var _iSair = 0; _iSair < _uidsSair.length; _iSair++) {
+                var _docSair = db.collection('sessions').doc(_uidsSair[_iSair]);
+                // SAIR IMEDIATO: limpa por ESCRITA (set) antes de
+                // tentar apagar. O set e a mesma operacao que o
+                // login usa pra CRIAR a sessao (e funciona). Com
+                // lastSeen = 0 e sem deviceId/tabId, nenhum dos
+                // bloqueios de login barra mais — a sessao fica
+                // LIVRE na hora, mesmo que o delete falhe.
+                try { await _docSair.set({ lastSeen: 0, deviceId: null, tabId: null }, { merge: true }); } catch (eLimpaSair) { console.error('SAIR: falha ao limpar sessao por escrita:', eLimpaSair); }
+                for (var _tentSair = 0; _tentSair < 3; _tentSair++) {
+                    try { await _docSair.delete(); } catch (eDelSair) { console.error('SAIR: falha ao apagar sessao (tentativa ' + (_tentSair + 1) + '):', eDelSair); }
+                    try {
+                        var _confSair = await _docSair.get({ source: 'server' });
+                        if (!_confSair.exists) break;
+                    } catch (eConfSair) { break; }
+                    await new Promise(function (resSair) { setTimeout(resSair, 500); });
+                }
+                try {
+                    var _finalSair = await _docSair.get({ source: 'server' });
+                    if (_finalSair.exists) console.error('SAIR: sessao NAO foi apagada apos 3 tentativas, uid:', _uidsSair[_iSair]);
+                } catch (eFinSair) {}
+            }
             return await originalLogoutUser.apply(this, arguments);
         };
     }
 
     // Mantém sessão viva enquanto logado
-    setInterval(function () {
+    // PATCH-40: guarda o id do intervalo para o SAIR poder
+    // parar este sinal tambem (antes nao tinha como parar).
+    window._sessaoIntervalV2 = setInterval(function () {
         if (window.currentUserId && firebase.auth().currentUser) {
+            // So lastSeen: o dono da sessao e definido no LOGIN.
             db.collection('sessions').doc(window.currentUserId).set({
-                deviceId: deviceIdAtual,
                 lastSeen: Date.now()
             }, { merge: true }).catch(function () {});
         }
-    }, 30000);
+    }, 10000);
 
     console.log('SESSAO_UNICA_V2 ATIVO');
 })();
@@ -5836,6 +8005,20 @@ async function logoutUser() {
         else if (currentTitlesTab === 'nivel') renderTitleList(list, LEVEL_TITLES, 'level', '⭐', '🔒', 'Nível');
         else if (currentTitlesTab === '2p') renderTitleList(list, LOCAL_GAMES_TITLES, 'localGames', '👥', '🔒', 'Partidas locais');
         else if (currentTitlesTab === 'vsia') renderTitleList(list, IA_WINS_TITLES, 'expertWins', '🤖', '🔒', 'Vitórias vs IA Expert');
+        else if (currentTitlesTab === 'classificacao') {
+            var _stA=(typeof getStats==='function')?getStats():{};
+            if(_stA.tituloArena){
+                var _usando=_stA.equippedTitle===_stA.tituloArena;
+                list.innerHTML='<div style="background:rgba(255,215,0,0.08);border:2px solid #ffd700;border-radius:14px;padding:16px;text-align:center"><div style="font-size:34px">🥉</div><div style="color:#ffd700;font-weight:bold;font-size:17px;margin:6px 0">'+_stA.tituloArena+'</div><div style="color:#b8a99a;font-size:13px;margin-bottom:12px">Título único do 3º lugar da temporada</div><button id="equipar-titulo-arena" style="background:'+(_usando?'rgba(255,215,0,0.25)':'#d4a373')+';border:none;border-radius:10px;padding:10px 22px;font-weight:bold;font-size:15px;cursor:pointer;color:#1a120b">'+(_usando?'✅ Usando':'Usar')+'</button></div>';
+                document.getElementById('equipar-titulo-arena').onclick=function(){
+                    var st=getStats();st.equippedTitle=st.tituloArena;
+                    if(typeof saveStats==='function')saveStats(st);
+                    renderCurrentTitlesTab();
+                };
+            }else{
+                list.innerHTML='<div class="history-empty" style="color:#b8a99a;padding:30px 0;text-align:center;">Termine uma temporada em 3º lugar pra ganhar o título único da Arena.</div>';
+            }
+        }
         else list.innerHTML = '<div class="history-empty" style="color:#b8a99a;padding:30px 0;text-align:center;">Em breve</div>';
     };
 
@@ -5864,7 +8047,7 @@ async function logoutUser() {
         var _originalDrawPawn = drawPawn;
 
         drawPawn = function (p, x, y, rad, active, rotateText) {
-            var skinId = getEquippedSkinId();
+            var skinId = (typeof window !== 'undefined' && window.onlineSkins && window.onlineSkins[p]) ? window.onlineSkins[p] : getEquippedSkinId();
             var ocultar = (skinId && skinId !== 'classic');
 
             if (!ocultar) {
@@ -9535,12 +11718,6 @@ async function logoutUser() {
         return 99;
     }
 
-    function canWinNextL(player, pH, pV, pos) {
-        var WIN = [0, 8];
-        var m = legalL(player, pH, pV, pos);
-        for (var i = 0; i < m.length; i++) if (m[i][0] === WIN[player]) return true;
-        return false;
-    }
 
     // Melhor movimento do oponente para chegar ao objetivo
     function melhorMovimentoOponente(pH, pV, pos, oppIdx) {
@@ -10059,16 +12236,6 @@ async function logoutUser() {
         var nick = (typeof currentUser === 'string' && currentUser) ? currentUser : 'anon';
         return 'quoridor_estilo_' + nick.toLowerCase();
     }
-    function lerEstilo() {
-        try {
-            var raw = localStorage.getItem(chaveEstilo());
-            if (!raw) return { partidas: 0, mediaParedes: 5, estilo: 'equilibrado' };
-            return JSON.parse(raw);
-        } catch (e) { return { partidas: 0, mediaParedes: 5, estilo: 'equilibrado' }; }
-    }
-    function salvarEstilo(e) {
-        try { localStorage.setItem(chaveEstilo(), JSON.stringify(e)); } catch (err) {}
-    }
 
     // ===== HISTÓRICO DE 20 JOGADAS =====
     var memJogadas = [];
@@ -10472,15 +12639,6 @@ async function logoutUser() {
         var nick = (typeof currentUser === 'string' && currentUser) ? currentUser : 'anon';
         return 'quoridor_derrotas_' + nick.toLowerCase();
     }
-    function lerDerrotas() {
-        try {
-            var raw = localStorage.getItem(chaveHistoricoDerrotas());
-            return raw ? JSON.parse(raw) : { aberturas: [], total: 0 };
-        } catch (e) { return { aberturas: [], total: 0 }; }
-    }
-    function salvarDerrotas(d) {
-        try { localStorage.setItem(chaveHistoricoDerrotas(), JSON.stringify(d)); } catch (e) {}
-    }
 
     // ===== UTILITÁRIOS =====
     function wb(pH, pV, r1, c1, r2, c2) {
@@ -10692,27 +12850,8 @@ async function logoutUser() {
     }
 
     // ===== MELHORIA 7: Análise de relógio =====
-    function analisarRelogio() {
-        if (!G || !G.clock) return 'neutro';
-        var tempo = G.clock;
-        // Se IA tem muito tempo e oponente pouco, IA pode ser paciente
-        // Se IA tem pouco tempo, IA precisa ser agressiva
-        if (currentTime < config.time * 0.3) return 'urgente';
-        return 'neutro';
-    }
 
     // ===== MELHORIA 8: Simulação do pior caso =====
-    function piorRespostaPossivel(pH, pV, pos, oppIdx) {
-        var moves = lm(oppIdx, pH, pV, pos);
-        var piorD = 999;
-        for (var i = 0; i < moves.length; i++) {
-            var np = [pos[0].slice(), pos[1].slice()];
-            np[oppIdx] = [moves[i][0], moves[i][1]];
-            var d = bfs(oppIdx, pH, pV, np);
-            if (d < piorD) piorD = d;
-        }
-        return piorD;
-    }
 
     // ===== WRAPPER FINAL =====
     window.iaJogarExpert = function () {

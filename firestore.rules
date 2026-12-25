@@ -5,7 +5,8 @@ service cloud.firestore {
       allow read, write: if request.auth != null && request.auth.uid == uid;
     }
     match /users/{userId} {
-      allow read, write: if request.auth != null && request.auth.uid == userId;
+      allow read: if request.auth != null;
+      allow write: if request.auth != null && request.auth.uid == userId;
     }
     match /usernames/{username} {
       allow read: if true;
@@ -14,7 +15,76 @@ service cloud.firestore {
       allow delete: if false;
     }
     match /salas/{salaId} {
-      allow read, write: if request.auth != null;
+      allow read: if request.auth != null;
+      allow create: if request.auth != null
+        && request.resource.data.uid1 == request.auth.uid;
+      allow update: if request.auth != null && (
+        ('uid1' in resource.data && resource.data.uid1 == request.auth.uid)
+        || ('uid2' in resource.data && resource.data.uid2 == request.auth.uid)
+        || (resource.data.status == 'esperando'
+            && (!('uid2' in resource.data) || resource.data.uid2 == '')
+            && request.resource.data.uid2 == request.auth.uid)
+        || (resource.data.status == 'esperando'
+            && request.resource.data.diff(resource.data).affectedKeys()
+                 .hasOnly(['desafioRecusado', 'desafioMotivo'])
+            && request.resource.data.desafioRecusado == true)
+        || !('uid1' in resource.data)
+      );
+      allow delete: if request.auth != null && (
+        ('uid1' in resource.data && resource.data.uid1 == request.auth.uid)
+        || ('uid2' in resource.data && resource.data.uid2 == request.auth.uid)
+        || (resource.data.status == 'esperando'
+            && (!('desafioPara' in resource.data) || resource.data.desafioPara == '')
+            && 'lastSeen1' in resource.data
+            && resource.data.lastSeen1 is number
+            && resource.data.lastSeen1 < request.time.toMillis() - 300000)
+        || !('uid1' in resource.data)
+      );
+    }
+    match /amizades/{amizadeId} {
+      allow get: if request.auth != null
+        && (resource == null || request.auth.uid in resource.data.membros);
+      allow list: if request.auth != null
+        && request.auth.uid in resource.data.membros;
+      allow create: if request.auth != null
+        && request.resource.data.de == request.auth.uid
+        && request.auth.uid in request.resource.data.membros
+        && request.resource.data.membros.size() == 2
+        && request.resource.data.membros[0] != request.resource.data.membros[1]
+        && request.resource.data.status in ['pendente', 'bloqueada'];
+      allow update: if request.auth != null
+        && request.auth.uid in resource.data.membros
+        && request.resource.data.membros == resource.data.membros
+        && (resource.data.status != 'bloqueada' || resource.data.de == request.auth.uid);
+      allow delete: if request.auth != null
+        && request.auth.uid in resource.data.membros
+        && (resource.data.status != 'bloqueada' || resource.data.de == request.auth.uid);
+    }
+    match /conversas/{conversaId} {
+      allow read, create: if request.auth != null
+        && request.auth.uid in conversaId.split('_');
+      allow update, delete: if false;
+      match /mensagens/{msgId} {
+        allow read: if request.auth != null
+          && request.auth.uid in conversaId.split('_');
+        allow create: if request.auth != null
+          && request.auth.uid in conversaId.split('_')
+          && request.resource.data.de == request.auth.uid
+          && request.resource.data.texto is string
+          && request.resource.data.texto.size() > 0
+          && request.resource.data.texto.size() <= 300
+          && get(/databases/$(database)/documents/amizades/$(conversaId)).data.status == 'aceita'
+          && !(conversaId.split('_')[0] != request.auth.uid
+               && conversaId.split('_')[0] in get(/databases/$(database)/documents/amizades/$(conversaId)).data.get('silenciadoPor', []))
+          && !(conversaId.split('_')[1] != request.auth.uid
+               && conversaId.split('_')[1] in get(/databases/$(database)/documents/amizades/$(conversaId)).data.get('silenciadoPor', []));
+        allow update, delete: if false;
+      }
+    }
+    match /config/{docId} {
+      allow read: if request.auth != null;
+      allow create, update: if request.auth != null;
+      allow delete: if false;
     }
     match /{document=**} {
       allow read, write: if false;
