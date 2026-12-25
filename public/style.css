@@ -61,12 +61,12 @@
     .rank-item .rank-range{color:#666;font-size:10px}
     #btn-close-ranks{width:100%;padding:12px;border:none;border-radius:14px;background:linear-gradient(135deg,#d4a373,#b8860b);color:#1a1410;font-weight:800;font-size:13px;cursor:pointer;margin-top:4px}
     /* OVERLAYS (profile, history, win, config, stats, titles, skins, medals, sala) */
-    #profile-overlay,#history-overlay,#win-overlay,#config-overlay,#stats-overlay,#titles-overlay,#skins-overlay,#medals-overlay,#sala-overlay{position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.85);display:none;justify-content:center;align-items:center;z-index:1001;padding:20px}
-    #profile-overlay.show,#history-overlay.show,#win-overlay.show,#config-overlay.show,#stats-overlay.show,#titles-overlay.show,#skins-overlay.show,#medals-overlay.show,#sala-overlay.show{display:flex}
-    #profile-card,#history-card,#win-card,#config-card,#stats-card,#titles-card,#skins-card,#medals-card,#sala-card{background:rgba(26,20,16,0.97);border:1px solid rgba(255,215,140,0.12);border-radius:24px;padding:20px;max-width:500px;width:100%;max-height:80vh;display:flex;flex-direction:column;box-shadow:0 10px 60px rgba(0,0,0,0.8);position:relative;z-index:2}
-    #profile-card h2,#history-card h2,#config-card h2,#stats-card h2,#titles-card h2,#skins-card h2,#medals-card h2,#sala-card h2{color:#d4a373;font-size:16px;text-align:center;margin-bottom:12px;display:flex;align-items:center;justify-content:space-between}
-    #profile-card h2 .close-btn,#history-card h2 .close-btn,#titles-card h2 .close-btn,#skins-card h2 .close-btn,#medals-card h2 .close-btn,#sala-card h2 .close-btn{background:none;border:none;color:#b8a99a;font-size:20px;cursor:pointer}
-    #profile-card .profile-list,#history-card .history-list,#titles-list,#skins-list,#medals-list,#sala-content{overflow-y:auto;flex:1;-webkit-overflow-scrolling:touch;padding-right:4px}
+    #profile-overlay,#history-overlay,#win-overlay,#config-overlay,#stats-overlay,#titles-overlay,#ranking-overlay,#amigos-overlay,#amigos-confirmar-overlay,#chat-amigo-overlay,#skins-overlay,#medals-overlay,#sala-overlay{position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.85);display:none;justify-content:center;align-items:center;z-index:1001;padding:20px}
+    #profile-overlay.show,#history-overlay.show,#win-overlay.show,#config-overlay.show,#stats-overlay.show,#titles-overlay.show,#ranking-overlay.show,#amigos-overlay.show,#amigos-confirmar-overlay.show,#chat-amigo-overlay.show,#skins-overlay.show,#medals-overlay.show,#sala-overlay.show{display:flex}
+    #profile-card,#history-card,#win-card,#config-card,#stats-card,#titles-card,#ranking-card,#amigos-card,#amigos-confirmar-card,#chat-amigo-card,#skins-card,#medals-card,#sala-card{background:rgba(26,20,16,0.97);border:1px solid rgba(255,215,140,0.12);border-radius:24px;padding:20px;max-width:500px;width:100%;max-height:80vh;display:flex;flex-direction:column;box-shadow:0 10px 60px rgba(0,0,0,0.8);position:relative;z-index:2}
+    #profile-card h2,#history-card h2,#config-card h2,#stats-card h2,#titles-card h2,#ranking-card h2,#amigos-card h2,#skins-card h2,#medals-card h2,#sala-card h2{color:#d4a373;font-size:16px;text-align:center;margin-bottom:12px;display:flex;align-items:center;justify-content:space-between}
+    #profile-card h2 .close-btn,#history-card h2 .close-btn,#titles-card h2 .close-btn,#ranking-card h2 .close-btn,#amigos-card h2 .close-btn,#skins-card h2 .close-btn,#medals-card h2 .close-btn,#sala-card h2 .close-btn{background:none;border:none;color:#b8a99a;font-size:20px;cursor:pointer}
+    #profile-card .profile-list,#history-card .history-list,#titles-list,#ranking-list,#skins-list,#medals-list,#sala-content{overflow-y:auto;flex:1;-webkit-overflow-scrolling:touch;padding-right:4px}
     .profile-item{display:flex;justify-content:space-between;align-items:center;padding:12px 12px;border-bottom:1px solid rgba(255,215,140,0.04);font-size:13px;color:#b8a99a;position:relative;cursor:pointer}
     .profile-item .stat-label{flex:1;display:flex;align-items:center;gap:6px}
     .profile-item .stat-label .info-icon{font-size:11px;opacity:0.5;width:16px;height:16px;border-radius:50%;border:1px solid rgba(255,215,140,0.3);display:inline-flex;align-items:center;justify-content:center;flex-shrink:0}
@@ -82,17 +82,12 @@
     .history-item .result.loss{color:#e94560;min-width:60px;text-align:center}
     .history-empty{color:#666;text-align:center;padding:30px 0;font-size:13px}
     /* SALA OVERLAY */
-    #sala-content .sala-opcao{display:flex;gap:10px;margin-bottom:12px;flex-wrap:wrap}
-    #sala-content .sala-opcao button{flex:1;padding:12px;border:1px solid rgba(255,215,140,0.12);border-radius:12px;background:rgba(255,215,140,0.05);color:#f0e6d3;font-weight:700;font-size:12px;cursor:pointer}
-    #sala-content .sala-opcao button:hover{background:rgba(255,215,140,0.12)}
     #sala-content .sala-input{width:100%;padding:12px;border-radius:12px;border:1px solid rgba(255,215,140,0.15);background:rgba(255,215,140,0.05);color:#f0e6d3;font-size:14px;outline:none;margin-bottom:8px}
     #sala-content .sala-status{font-size:12px;color:#b8a99a;padding:8px;background:rgba(255,215,140,0.03);border-radius:10px;text-align:center}
     #sala-content .sala-lista .sala-item{display:flex;justify-content:space-between;align-items:center;padding:10px;border-bottom:1px solid rgba(255,215,140,0.06);font-size:12px}
     #sala-content .sala-lista .sala-item .sala-nome{color:#f0e6d3}
-    #sala-content .sala-lista .sala-item .sala-jogadores{color:#b8a99a}
     #sala-content .sala-lista .sala-item .sala-btn{background:rgba(212,163,115,0.15);border:1px solid #d4a373;color:#d4a373;border-radius:8px;padding:4px 12px;font-size:10px;font-weight:700;cursor:pointer}
     #sala-content .sala-lista .sala-item .sala-btn:hover{background:rgba(212,163,115,0.3)}
-    #sala-content .sala-codigo{font-size:14px;color:#d4a373;background:rgba(212,163,115,0.08);padding:8px;border-radius:8px;text-align:center;margin:8px 0;font-weight:700;word-break:break-all}
     #btn-close-sala{width:100%;padding:12px;border:none;border-radius:14px;background:linear-gradient(135deg,#d4a373,#b8860b);color:#1a1410;font-weight:800;font-size:13px;cursor:pointer;margin-top:4px}
     /* TITLES OVERLAY */
     #titles-overlay{position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.85);display:none;justify-content:center;align-items:center;z-index:1001;padding:20px}
@@ -486,3 +481,125 @@
     cursor: pointer;
     word-break: break-all;
 }
+
+    .ranking-row{display:flex;align-items:center;gap:10px;padding:10px 8px;border-bottom:1px solid rgba(255,215,140,0.08)}
+    .ranking-row.ranking-eu{background:rgba(255,215,140,0.12);border-radius:10px}
+    .ranking-pos{font-weight:900;color:#d4a373;min-width:30px;text-align:center;font-size:15px}
+    .ranking-avatar{width:38px;height:38px;border-radius:50%;background:linear-gradient(135deg,#8b5e34,#d4a373);color:#1a120b;font-weight:900;font-size:17px;display:flex;align-items:center;justify-content:center;flex-shrink:0}
+    .ranking-info{flex:1;display:flex;flex-direction:column;gap:2px;overflow:hidden}
+    .ranking-nome{font-weight:800;font-size:15px;color:#f0e6d3;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .ranking-sub{color:#b8a99a;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .ranking-elo{font-weight:900;color:#ffd700;font-size:16px;text-align:right;flex-shrink:0}
+    .ranking-elo-label{font-size:11px;color:#b8a99a;font-weight:700}
+    .ranking-row.ranking-top1{background:linear-gradient(90deg,rgba(255,215,0,0.20),rgba(255,215,0,0.05));border:1px solid rgba(255,215,0,0.45);border-radius:10px}
+    .ranking-row.ranking-top2{background:linear-gradient(90deg,rgba(192,192,192,0.18),rgba(192,192,192,0.04));border:1px solid rgba(192,192,192,0.40);border-radius:10px}
+    .ranking-row.ranking-top3{background:linear-gradient(90deg,rgba(205,127,50,0.20),rgba(205,127,50,0.05));border:1px solid rgba(205,127,50,0.45);border-radius:10px}
+    .ranking-top1 .ranking-pos,.ranking-top2 .ranking-pos,.ranking-top3 .ranking-pos{font-size:20px}
+    .ranking-top1 .ranking-avatar{box-shadow:0 0 0 2px #ffd700}
+    .ranking-top2 .ranking-avatar{box-shadow:0 0 0 2px #c0c0c0}
+    .ranking-top3 .ranking-avatar{box-shadow:0 0 0 2px #cd7f32}
+    .ranking-patente{font-weight:800}
+    .pat-bronze{color:#cd7f32}
+    .pat-prata{color:#c0c0c0}
+    .pat-ouro{color:#ffd700}
+    .pat-platina{color:#4fe3c1}
+    .pat-diamante{color:#5ec8ff}
+    .pat-mestre{color:#b388ff}
+    .pat-graomestre{color:#ff5c7a}
+    .pat-lenda{color:#ff9f43}
+    .pat-mito{color:#e84fd8}
+    .pat-epico{color:#7c8cff}
+    .pat-lendario{color:#ffb300;text-shadow:0 0 8px rgba(255,179,0,0.55)}
+    .pat-imortal{color:#ffffff;text-shadow:0 0 10px rgba(255,255,255,0.75)}
+    .ranking-list .ranking-row.ranking-eu{background:rgba(255,215,140,0.16);border:2px solid #d4a373;border-radius:10px;box-shadow:0 0 12px rgba(212,163,115,0.35)}
+    .ranking-subtitulo{text-align:center;color:#b8a99a;font-size:13px;font-weight:700;letter-spacing:0.4px;margin:-4px 0 12px}
+    #ranking-eu-card{margin-top:12px;padding-top:12px;border-top:1px solid rgba(212,163,115,0.35)}
+    #ranking-eu-card .ranking-row{background:rgba(255,215,140,0.16);border:2px solid #d4a373;border-radius:10px;box-shadow:0 0 12px rgba(212,163,115,0.35)}
+    .ranking-abas{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin:0 0 12px}
+    .ranking-aba{background:rgba(255,215,140,0.08);border:1px solid rgba(212,163,115,0.35);color:#b8a99a;font-weight:800;font-size:12px;padding:7px 12px;border-radius:999px;cursor:pointer}
+    .ranking-aba.ativa{background:rgba(255,215,140,0.22);color:#ffd700;border-color:#d4a373}
+    .ranking-busca-wrap{display:flex;justify-content:center;margin:0 0 12px}
+    #ranking-busca{width:100%;max-width:320px;background:rgba(255,215,140,0.08);border:1px solid rgba(212,163,115,0.35);border-radius:999px;color:#f0e6d3;font-size:14px;padding:9px 16px;outline:none;text-align:center}
+    #ranking-busca::placeholder{color:#b8a99a}
+    #ranking-busca:focus{border-color:#d4a373}
+    #ranking-podio{margin:0 0 14px}
+    .podio{display:flex;align-items:flex-end;justify-content:center;gap:10px}
+    .podio-col{flex:1;max-width:110px;display:flex;flex-direction:column;align-items:center;text-align:center}
+    .podio-medalha{font-size:22px;line-height:1}
+    .podio-avatar{width:46px;height:46px;border-radius:50%;background:rgba(255,215,140,0.14);display:flex;align-items:center;justify-content:center;font-weight:900;font-size:19px;color:#f0e6d3;margin:5px 0 4px}
+    .podio-1 .podio-avatar{width:56px;height:56px;font-size:23px;box-shadow:0 0 0 2px #ffd700}
+    .podio-2 .podio-avatar{box-shadow:0 0 0 2px #c0c0c0}
+    .podio-3 .podio-avatar{box-shadow:0 0 0 2px #cd7f32}
+    .podio-avatar.podio-eu{box-shadow:0 0 0 2px #d4a373,0 0 12px rgba(212,163,115,0.5)}
+    .podio-nome{font-weight:800;color:#f0e6d3;font-size:13px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .podio-valor{color:#ffd700;font-weight:800;font-size:12px;margin:1px 0 6px}
+    .podio-bloco{width:100%;border-radius:8px 8px 0 0;font-weight:900;color:#2a2118;display:flex;align-items:flex-start;justify-content:center;padding-top:5px}
+    .podio-1 .podio-bloco{height:52px;background:linear-gradient(180deg,#ffd700,#d4a017)}
+    .podio-2 .podio-bloco{height:38px;background:linear-gradient(180deg,#e8e8e8,#a8a8a8)}
+    .podio-3 .podio-bloco{height:28px;background:linear-gradient(180deg,#e09a52,#a05a24)}
+    .ranking-avatar-skin,.podio-avatar.ranking-avatar-skin{background:rgba(255,215,140,0.10);overflow:hidden}
+    .ranking-skin-canvas{width:34px;height:34px;display:block}
+    .podio-avatar .ranking-skin-canvas{width:42px;height:42px}
+    .podio-1 .ranking-skin-canvas{width:52px;height:52px}
+    .ranking-avatar-emoji{font-size:20px;background:rgba(255,215,140,0.10)}
+    .podio-avatar.ranking-avatar-emoji{font-size:24px}
+    .ranking-titulo{color:#d4a373;font-style:italic;font-weight:700}
+    .ranking-row[data-nome],.podio-col[data-nome]{cursor:pointer}
+    .ranking-streak{color:#ff9f43;font-weight:900;font-size:13px}
+    .ranking-online-dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#2ecc71;box-shadow:0 0 6px #2ecc71;margin-right:6px;vertical-align:middle}
+    .ranking-offline-dot{background:#e74c3c;box-shadow:0 0 6px rgba(231,76,60,0.7)}
+    .amigos-list{overflow-y:auto;display:flex;flex-direction:column;gap:8px}
+    .amigos-secao{color:#d4a373;font-weight:900;font-size:13px;margin-top:8px}
+    .amigo-row{cursor:pointer;display:flex;align-items:center;gap:10px;background:rgba(255,215,140,0.06);border:1px solid rgba(255,215,140,0.14);border-radius:12px;padding:10px}
+    .amigo-info{flex:1;min-width:0}
+    .amigo-nome{font-weight:900;color:#f0e6d3;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .amigo-sub{color:#b8a99a;font-size:12px}
+    .amigo-btn{background:rgba(255,215,140,0.12);border:1px solid rgba(255,215,0,0.45);color:#ffd700;border-radius:10px;padding:8px 10px;font-weight:800;cursor:pointer}
+    .amigo-btn.recusar{border-color:rgba(233,69,96,0.5);color:#e94560;background:rgba(233,69,96,0.08)}
+    .amigos-busca-wrap{display:flex;align-items:center;gap:8px;background:rgba(255,215,140,0.08);border:1px solid rgba(212,163,115,0.35);border-radius:14px;padding:0 14px;margin:6px 0 10px;box-sizing:border-box}
+    .amigos-busca-wrap:focus-within{border-color:#d4a373}
+    .amigos-busca-icone{font-size:15px;opacity:0.8}
+    #amigos-busca{flex:1;min-width:0;background:none;border:none;color:#f0e6d3;font-size:15px;padding:13px 0;outline:none;box-sizing:border-box}
+    #amigos-busca::placeholder{color:#b8a99a}
+    #amigos-busca-resultado{display:flex;flex-direction:column;gap:8px}
+    #amigos-busca-resultado:not(:empty){margin-bottom:12px}
+    .amigos-abas{display:flex;gap:6px;margin:4px 0 12px}
+    .amigos-aba{flex:1;background:rgba(255,215,140,0.08);border:1px solid rgba(212,163,115,0.35);color:#b8a99a;border-radius:999px;padding:9px 4px;font-weight:800;font-size:13px;cursor:pointer}
+    .amigos-aba.ativa{background:rgba(255,215,0,0.16);border-color:#ffd700;color:#ffd700}
+    #amigos-confirmar-overlay{z-index:1003}
+    #amigos-confirmar-card{text-align:center;max-width:340px}
+    .amigos-confirmar-icone{font-size:38px;margin-bottom:6px}
+    #amigos-confirmar-card h2{color:#d4a373;font-size:18px;margin-bottom:8px}
+    #amigos-confirmar-texto{color:#b8a99a;font-size:14px;line-height:1.5;margin-bottom:18px}
+    .amigos-confirmar-botoes{display:flex;gap:10px}
+    .amigos-confirmar-botoes button{flex:1;border-radius:12px;padding:13px;font-weight:900;font-size:15px;cursor:pointer}
+    #amigos-confirmar-cancelar{background:rgba(255,215,140,0.10);border:1px solid rgba(212,163,115,0.45);color:#f0e6d3}
+    #amigos-confirmar-remover{background:rgba(233,69,96,0.16);border:1px solid rgba(233,69,96,0.6);color:#ff8fa3}
+    #chat-amigo-overlay{z-index:1004}
+    #chat-amigo-card{max-width:420px;height:min(560px,80vh)}
+    #chat-amigo-card h2{color:#d4a373;font-size:16px;display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
+    #chat-amigo-fechar{background:none;border:none;color:#b8a99a;font-size:20px;cursor:pointer}
+    #chat-amigo-lista{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding:4px 2px}
+    .chat-vazio{color:#b8a99a;text-align:center;padding:20px 6px;font-size:14px}
+    .chat-msg{max-width:80%;padding:9px 12px;border-radius:14px;font-size:14px;line-height:1.4;word-break:break-word;white-space:pre-wrap}
+    .chat-msg.eu{align-self:flex-end;background:rgba(255,215,0,0.18);border:1px solid rgba(255,215,0,0.45);color:#f0e6d3;border-bottom-right-radius:4px}
+    .chat-msg.ele{align-self:flex-start;background:rgba(255,215,140,0.07);border:1px solid rgba(255,215,140,0.18);color:#f0e6d3;border-bottom-left-radius:4px}
+    .chat-amigo-envio{display:flex;gap:8px;margin-top:12px}
+    #chat-amigo-input{flex:1;min-width:0;background:rgba(255,215,140,0.08);border:1px solid rgba(212,163,115,0.35);border-radius:12px;color:#f0e6d3;font-size:15px;padding:12px;outline:none;box-sizing:border-box}
+    #chat-amigo-input:focus{border-color:#d4a373}
+    #chat-amigo-input::placeholder{color:#b8a99a}
+    #chat-amigo-enviar{background:#ffd700;border:none;color:#1a1410;border-radius:12px;padding:12px 16px;font-weight:900;cursor:pointer}
+    #chat-amigo-enviar:disabled{opacity:0.6;cursor:default}
+    #btn-close-amigos{margin-top:14px;background:rgba(255,215,140,0.12);border:1px solid rgba(255,215,0,0.45);color:#ffd700;border-radius:12px;padding:12px;font-weight:bold;cursor:pointer}
+    #amigos-badge{background:#e94560;color:#fff;font-size:12px;font-weight:900;min-width:22px;height:22px;line-height:22px;text-align:center;border-radius:11px;padding:0 6px;box-shadow:0 0 8px rgba(233,69,96,0.7)}
+    .ranking-filtro-wrap{display:flex;justify-content:center;margin:0 0 12px}
+    #ranking-filtro-patente{background:rgba(255,215,140,0.08);border:1px solid rgba(212,163,115,0.35);border-radius:999px;color:#f0e6d3;font-size:13px;font-weight:700;padding:8px 14px;outline:none;text-align:center}
+    #ranking-filtro-patente option{background:#2a2118;color:#f0e6d3}
+    .podio-coroa{font-size:26px;line-height:1;margin-bottom:2px;animation:podio-coroa-flutua 1.6s ease-in-out infinite;filter:drop-shadow(0 0 6px rgba(255,215,0,0.8))}
+    @keyframes podio-coroa-flutua{0%,100%{transform:translateY(0) rotate(-4deg)}50%{transform:translateY(-5px) rotate(4deg)}}
+    .podio-1 .podio-avatar{animation:podio-campeao-brilho 1.6s ease-in-out infinite}
+    @keyframes podio-campeao-brilho{0%,100%{box-shadow:0 0 0 2px #ffd700,0 0 10px rgba(255,215,0,0.45)}50%{box-shadow:0 0 0 3px #ffd700,0 0 22px rgba(255,215,0,0.9)}}
+    .ranking-compartilhar{display:block;margin:12px auto 2px;background:rgba(255,215,140,0.10);border:1px solid rgba(255,215,0,0.45);border-radius:999px;color:#ffd700;font-size:13px;font-weight:800;padding:9px 18px;cursor:pointer}
+    .ranking-compartilhar:active{transform:scale(0.97)}
+    .ranking-list .ranking-row.ranking-top10:not(.ranking-top1):not(.ranking-top2):not(.ranking-top3):not(.ranking-eu){background:linear-gradient(90deg,rgba(212,163,115,0.13),rgba(212,163,115,0.03));border:1px solid rgba(212,163,115,0.50);border-radius:10px;box-shadow:inset 0 0 0 1px rgba(255,215,140,0.10)}
+    .ranking-list .ranking-row.ranking-top10.ranking-top1:not(.ranking-eu),.ranking-list .ranking-row.ranking-top10.ranking-top2:not(.ranking-eu),.ranking-list .ranking-row.ranking-top10.ranking-top3:not(.ranking-eu){box-shadow:0 0 0 1px rgba(255,215,140,0.25),0 0 14px rgba(212,163,115,0.30)}
